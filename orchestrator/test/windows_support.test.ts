@@ -200,6 +200,8 @@ test("受控 MCP:只能读净化产物、计算用 argv 调 Python、只能写�
   fs.mkdirSync(path.join(cfg.runDir, "raw"), { recursive: true });
   fs.writeFileSync(path.join(cfg.runDir, "fetch", "sample.json"), '{"status":"ok"}\n');
   fs.writeFileSync(path.join(cfg.runDir, "raw", "secret.json"), "{}\n");
+  // 计算要引用这次运行里真有的证据(#62:成功却没带引用的计算 validator 会拒收,calculate 当场就不写)
+  fs.writeFileSync(path.join(cfg.runDir, "fetch", "quote.json"), JSON.stringify({ script: "quote", status: "ok", evidence: [{ id: "ev-abcdef", value: 1 }] }));
   writeTurnContext(cfg, "profile", 0);
   const ctx = { runDir: cfg.runDir, repoRoot: cfg.repoRoot, python: cfg.python };
 
@@ -207,15 +209,15 @@ test("受控 MCP:只能读净化产物、计算用 argv 调 Python、只能写�
   assert.equal(readRunFile(ctx, "fetch/sample.json").text, '{"status":"ok"}\n');
   assert.throws(() => readRunFile(ctx, "raw/secret.json"), (e: unknown) => e instanceof RunToolsError && e.code === "path_not_allowed");
 
-  const record = runCalculation(ctx, { function: "ratio", args: { numerator: 1, denominator: 4 }, output_file: "01_ratio.json" });
+  const record = runCalculation(ctx, { function: "ratio", args: { numerator: 1, denominator: 4 }, output_file: "01_ratio.json", evidence_ids: ["ev-abcdef"] });
   assert.equal((record.output as Record<string, unknown>).status, "ok");
   assert.equal((record.output as Record<string, unknown>).value, 0.25);
   assert.ok(fs.existsSync(path.join(cfg.runDir, "calcs", "01_ratio.json")));
-  assert.equal((runCalculation(ctx, { function: "ratio", args: { numerator: 2, denominator: 4 }, output_file: "01_ratio.json" }).output as Record<string, unknown>).value, 0.5, "同阶段补跑可覆盖自己的计算");
+  assert.equal((runCalculation(ctx, { function: "ratio", args: { numerator: 2, denominator: 4 }, output_file: "01_ratio.json", evidence_ids: ["ev-abcdef"] }).output as Record<string, unknown>).value, 0.5, "同阶段补跑可覆盖自己的计算");
 
   writeTurnContext(cfg, "financials", 1);
   assert.throws(
-    () => runCalculation(ctx, { function: "ratio", args: { numerator: 3, denominator: 4 }, output_file: "01_ratio.json" }),
+    () => runCalculation(ctx, { function: "ratio", args: { numerator: 3, denominator: 4 }, output_file: "01_ratio.json", evidence_ids: ["ev-abcdef"] }),
     (e: unknown) => e instanceof RunToolsError && e.code === "calc_owned_by_other_stage",
   );
 

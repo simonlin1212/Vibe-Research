@@ -20,6 +20,7 @@ import { complianceGate, normalizeReportStatus, probeReportLine } from "./gate.t
 import { maskUncited } from "./number_fidelity.ts";
 // turn 上下文(stage/attempt)是**受控工具**判断当前阶段的依据,两类大脑都要
 import { TURN_CONTEXT_REL, writeTurnContext } from "./turn_context.ts";
+import { discardBrokenStageCalcs, type DiscardResult } from "./run_tools.ts";
 import { directCapabilities, localAgentCapabilities, type EngineCapabilities, type EngineRuntime } from "./engine.ts";
 import { currentPlugin } from "./plugin.ts";
 import { rawHashes, writeConflicts, writeManifest, writeMergedArtifacts, type Manifest, type StageRecord } from "./merge.ts";
@@ -199,6 +200,11 @@ export async function runResearch(cfg: RunConfig, deps: Deps, onlyStages?: Stage
   }
 }
 
+/** 编排器移走坏计算文件时写进阶段记录的说明(前缀固定:报告重写刷新报错时按它保留) */
+const DISCARD_NOTE = "编排器已把本阶段写坏的计算文件移到 .vibe/discarded-calcs/,免得拖累后面的阶段";
+/** 清理出错的说明都以它开头(没挪成的文件、owner 表没写成):重试和重写轮按这个前缀保留 */
+const DISCARD_ERROR_NOTE = "编排器清理本阶段写坏的计算文件时出错";
+
 async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]): Promise<RunResult> {
   const REPORT_STAGE = currentPlugin().reportStage as Stage;   // 报告阶段由契约给,Core 不写死阶段名(全审 r4)
   const { runner } = deps;
@@ -226,6 +232,29 @@ async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]
     } catch { return null; }
   })();
   const capabilities = deps.capabilities ?? capabilitiesFor(cfg);
+  /**
+   * 把本阶段写坏的计算文件移出 calcs/(#62),返回要写进记录的说明。
+   * 🔴 清理本身出错(目录被换成链接、文件被占用)不能让整次运行崩在阶段记录保存之前:记下原因,照常往下走。
+   */
+  const discardBroken = (stage: Stage, meta: Record<string, unknown>): { moved: string[]; notes: string[] } => {
+    let result: DiscardResult;
+    try { result = discardBrokenStageCalcs({ runDir: cfg.runDir }, stage); }
+    catch (e) { result = { moved: [], failed: [e instanceof Error ? e.message : String(e)] }; }   // 它自己不抛;兜底
+    const notes: string[] = [];
+    if (result.moved.length) {
+      runner.log(stage, "calcs.discarded", { ...meta, files: result.moved });
+      notes.push(`${DISCARD_NOTE}:${result.moved.join("、")}`);
+    }
+    if (result.failed.length) {
+      runner.log(stage, "calcs.discard_failed", { ...meta, errors: result.failed });
+      notes.push(`${DISCARD_ERROR_NOTE},没挪走的还留在 calcs/:${result.failed.join("、")}`);
+    }
+    if (result.ownersError !== undefined) {
+      runner.log(stage, "calcs.discard_owners_failed", { ...meta, files: result.moved, error: result.ownersError });
+      notes.push(`${DISCARD_ERROR_NOTE}:文件已挪走,但更新 .vibe/calc-owners.json 失败(${result.ownersError}),不影响后面的阶段`);
+    }
+    return { moved: result.moved, notes };
+  };
 
   const manifest: Manifest = {
     run_id: cfg.runId, symbol: cfg.symbol, market: cfg.market, started_at: nowIso(), finished_at: null, status: "running", stages: [],
@@ -379,6 +408,17 @@ async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]
       rec.attempts = attempt + 1;
       turnFailed = false;
       executionFailure = null;
+      if (attempt > 0) {
+        // 🔴 重试前先把本阶段上一轮写坏的计算文件移走(#62):模型删不掉它们,留着只会让这一轮
+        //    和后面每个阶段都被同一条错误判失败。被移走的文件对应的报错也一并换成一句说明,别让模型去修已经不在的文件。
+        const { moved, notes } = discardBroken(stage, { attempt: attempt + 1 });
+        if (moved.length) {
+          lastErrors = [...(lastErrors ?? []).filter((e) => !moved.some((f) => e.startsWith(`${f} `))),
+            `编排器已把上一轮写坏的计算文件移出 calcs/:${moved.join("、")}(不是合法计算记录、成功却没写输入引用,或引用了本次运行里不存在的 id)。` +
+            "它们的 calculation id 已经不存在,不要再引用;需要就用真实的输入 id 重算,输入确实没有就写进 gaps。"];
+        }
+        rec.errors.push(...notes.filter((n) => n.startsWith(DISCARD_ERROR_NOTE)));
+      }
       if (!cfg.noAgent) {
         const prompt = currentPlugin().buildStagePrompt(stage, cfg, { attempt, validatorErrors: lastErrors, stageStatusSoFar: statusSoFar, ledger });
         console.error(`[orchestrator] stage=${stage} attempt=${attempt + 1}/${maxAttempts}`);
@@ -426,6 +466,11 @@ async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]
     }
     rec.validator_ok = res.ok;
     rec.errors.push(...res.errors);
+    if (!res.ok) {
+      // 🔴 补跑用完也没过:本阶段写坏的计算文件同样要移走。validator 每个阶段都核对 calcs/ 全部文件,
+      //    留着它,后面每个阶段都会被同一条错误判失败(#62 就是这样四个阶段连环 failed)。本阶段照旧记 failed。
+      rec.errors.push(...discardBroken(stage, { after_final_attempt: true }).notes);
+    }
     rec.status = deriveStageStatus(stage, res.ok, turnFailed, loadRun(cfg.runDir, ledger, planOf));
     stageRecords.push(rec);
     statusSoFar[stage] = rec.status;
@@ -450,7 +495,8 @@ async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]
   // 未发生成功重写时，不能抹掉成稿 turn / 收工检查的既有失败。
   let rewriteTurnFailed = !!stoppedFailure || reportRec?.status === "failed";
   let rewriteFailure: ResearchFailureCode | null = null;
-  const rewriteErrors: string[] = [];  // 重写各轮的执行失败(turn 失败 / 收工检查终止):每轮刷新校验报错时保留,不被冲掉
+  // 重写各轮的执行失败(turn 失败 / 收工检查终止)和计算文件清理说明:每轮刷新校验报错时保留,不被冲掉
+  const rewriteErrors: string[] = (reportRec?.errors ?? []).filter((e) => e.startsWith(DISCARD_NOTE) || e.startsWith(DISCARD_ERROR_NOTE));
   if (!gate.ok) runner.log(REPORT_STAGE, "gate.failed", { hits: gate.hits, will_rewrite: cfg.gateRetries > 0 && !cfg.noAgent && !!reportRec });
   for (let i = 0; i < cfg.gateRetries && !stoppedFailure && !gate.ok && !cfg.noAgent && reportRec; i++) {
     runner.log(REPORT_STAGE, "gate.rewrite", { attempt: i + 1, hits: gate.hits });
@@ -483,6 +529,8 @@ async function runResearchInner(cfg: RunConfig, deps: Deps, onlyStages?: Stage[]
     if (!prot.ok) rv = { ok: false, errors: [...rv.errors, ...prot.errors], warnings: rv.warnings };
     if (rv.ok && run.calcs.length) { const v = deps.verify(cfg, run); if (!v.ok) rv = v; }
     runner.log(REPORT_STAGE, "validator", { attempt: 100 + i + 1, ok: rv.ok, errors: rv.errors, warnings: rv.warnings });
+    // 重写轮也能调 calculate:写坏的同样要移走,下一轮重写、最终校验才不被它拖住(#62)
+    if (!rv.ok) rewriteErrors.push(...discardBroken(REPORT_STAGE, { after_rewrite: i + 1 }).notes);
     reportRec.validator_ok = rv.ok;
     reportRec.errors = [...rewriteErrors, ...rv.errors];
     reportRec.attempts += 1;

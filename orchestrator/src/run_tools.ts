@@ -20,9 +20,10 @@ import path from "node:path";
 import { z } from "zod";
 
 import { NOFOLLOW_FLAG, atomicWrite, readJsonIfExists, writeJson } from "./fsutil.ts";
+import { loadCalcs, loadFetch, mergeEvidence } from "./merge.ts";
 import { readTurnContext } from "./turn_context.ts";
 import { currentPlugin } from "./plugin.ts";
-import { calcRecordSchema, validateStageOutput } from "./schemas.ts";
+import { calcRecordSchema, validateCalcRecord, validateStageOutput } from "./schemas.ts";
 
 export const MAX_READ_CHARS = 1_000_000;
 const CALC_FILE_RE = /^\d{2}_[a-z0-9][a-z0-9_]{0,80}\.json$/;
@@ -68,7 +69,7 @@ type RunSubdir = "fetch" | "calcs" | "stages" | ".vibe";
  * 这里要求子目录是真目录(不是链接),且真实路径就是「运行目录的真实路径/子目录名」。
  * 不存在时:`create` 为真就建这一层,否则返回 null。
  */
-function runSubdir(ctx: RunToolsContext, dir: RunSubdir, create = false): string | null {
+function runSubdir(ctx: Pick<RunToolsContext, "runDir">, dir: RunSubdir, create = false): string | null {
   const base = path.join(ctx.runDir, dir);
   let st: fs.Stats;
   try { st = fs.lstatSync(base); }
@@ -135,6 +136,170 @@ export function readRunFile(ctx: RunToolsContext, rel: string, offset?: number, 
   return { path: path.relative(ctx.runDir, file).split(path.sep).join("/"), ...boundedText(text, offset, limit) };
 }
 
+/**
+ * 本次运行里真实存在的证据 / 计算 id。
+ * 🔴 必须与 validator 的 `loadRun` **同一套读法**(取数信封合并去重、calcs/ 下带 calculation_id 的记录):
+ *    这里放行而 validator 拒收,模型就又回到「阶段末才知道」;这里拒而 validator 收,就是误伤。
+ */
+function knownReferenceIds(ctx: Pick<RunToolsContext, "runDir">): { evidence: Set<string>; calculation: Set<string> } {
+  const evidence = new Set<string>(runSubdir(ctx, "fetch") ? mergeEvidence(loadFetch(ctx.runDir)).evidence.map((e) => e.id) : []);
+  const calculation = new Set<string>(runSubdir(ctx, "calcs")
+    ? loadCalcs(ctx.runDir).map((c) => c.record?.calculation_id).filter((id): id is string => typeof id === "string" && id.length > 0)
+    : []);
+  return { evidence, calculation };
+}
+
+/**
+ * 阶段**重试前**由编排器调用:把本阶段上一轮写坏的计算文件移出 calcs/。
+ *
+ * 🔴 为什么要编排器来清:validator 每个阶段都核对 calcs/ 下**全部**计算文件,模型却没有删除工具,
+ *    别的阶段又不许覆盖(owner 表)。一份引用了不存在 id 的文件一旦落盘,本阶段重试只能另写 *_new.json,
+ *    坏文件原地不动 ⇒ 这个阶段和它后面的每个阶段都被同一条错误判失败(#62:四个阶段连环 failed)。
+ * 只动**本阶段创建**、且 validator 必然拒收的文件(不是合法 JSON / 不符计算契约 / 成功却没有输入引用 / 引用了不存在的 id);
+ * output.status=error / not_meaningful 的记录是正当的审计痕迹,不动。
+ * 移到 .vibe/discarded-calcs/ 而不是删掉:事后还能查它当时写了什么。
+ */
+export function discardBrokenStageCalcs(ctx: Pick<RunToolsContext, "runDir">, stage: string): DiscardResult {
+  const moved: string[] = [];
+  const failed: string[] = [];
+  let owners: Record<string, string>;
+  // 🔴 这里**不往外抛**:它跑在编排器保存阶段记录之前,出错只能变成 failed 里的一条说明(审查第二轮 P2)
+  try {
+    // .vibe/ 和 owner 表先过边界再读:任一个被换成指向外部的链接,一份伪造的 owner 表就能让这里去挪别的文件
+    if (!runSubdir(ctx, "calcs") || !runSubdir(ctx, ".vibe")) return { moved, failed };
+    owners = readCalcOwners(ctx);
+  } catch (e) {
+    failed.push(errorText(e));
+    return { moved, failed };
+  }
+  const ownersFile = path.join(ctx.runDir, CALC_OWNERS_REL);
+  let ownersError: string | undefined;
+  const stuck = new Set<string>();
+  try {
+    // 移走一份,可能让本阶段引用它的另一份变成悬空引用 ⇒ 反复扫,直到某一轮一份都没挪成。
+    // 挪不动的(Windows 上文件被占用等)记下来跳过,别的照挪:不因一份挪不动,让后面新悬空的那些留在原地
+    for (;;) {
+      const known = knownReferenceIds(ctx);
+      const broken = loadCalcs(ctx.runDir).filter(({ file, record }) => {
+        const name = path.basename(file);
+        if (owners[name] !== stage || stuck.has(name)) return false;
+        if (!record || validateCalcRecord(record).length) return true;
+        // 与 validator 第 4 节逐条对应:成功的计算必须有输入引用;引用必须真实存在
+        if (record.output.status === "ok" && !(record.inputs_refs ?? []).length) return true;
+        return (record.inputs_refs ?? []).some((r) =>
+          r.ref_type === "evidence" ? !known.evidence.has(r.ref_id) : !known.calculation.has(r.ref_id));
+      });
+      if (!broken.length) break;
+      const bin = discardBin(ctx);
+      let progressed = false;
+      for (const { file } of broken) {
+        const name = path.basename(file);
+        try { fs.renameSync(file, freeTarget(bin, name)); }
+        catch (e) { stuck.add(name); failed.push(`${name}(${(e as Error).message})`); continue; }
+        delete owners[name];
+        moved.push(name);
+        progressed = true;
+      }
+      if (!progressed) break;
+    }
+  } catch (e) {
+    failed.push(errorText(e));
+  } finally {
+    // 已经挪走的不能还挂在 owner 表上;写表本身失败也只记下,不抹掉已挪走的清单
+    if (moved.length) {
+      try { writeJson(ownersFile, owners); }
+      catch (e) { ownersError = errorText(e); }
+    }
+  }
+  return ownersError === undefined ? { moved, failed } : { moved, failed, ownersError };
+}
+
+export type DiscardResult = {
+  /** 挪进 .vibe/discarded-calcs/ 的文件名 */
+  moved: string[];
+  /** 没挪成的文件(带原因),或清理在哪一步出错 */
+  failed: string[];
+  /** 文件挪走了,但把它们从 owner 表里删掉那一步写盘失败 */
+  ownersError?: string;
+};
+
+function errorText(e: unknown): string {
+  if (e instanceof RunToolsError) return `${e.code}: ${e.message}`;
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * owner 表(谁创建了哪份计算文件)。`.vibe/` 过了边界还不够:表本身被换成指向外部的链接时,
+ * 读到的是一份运行目录外、谁都能改的表。不存在就是空表;是链接或不是普通文件就拒绝。
+ */
+function readCalcOwners(ctx: Pick<RunToolsContext, "runDir">): Record<string, string> {
+  const file = path.join(ctx.runDir, CALC_OWNERS_REL);
+  let st: fs.Stats;
+  try { st = fs.lstatSync(file); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return {}; throw e; }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new RunToolsError("path_not_allowed", ".vibe/calc-owners.json 不是普通文件(可能被换成了符号链接),拒绝读取");
+  }
+  return readJsonIfExists<Record<string, string>>(file) ?? {};
+}
+
+/** 归档目录:必须是 .vibe/ 下的真目录。它若是链接(或 Windows 目录联接),清理就会把文件挪到运行目录外。 */
+function discardBin(ctx: Pick<RunToolsContext, "runDir">): string {
+  const vibe = runSubdir(ctx, ".vibe")!;
+  const bin = path.join(vibe, "discarded-calcs");
+  try { fs.mkdirSync(bin); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+  const st = fs.lstatSync(bin);
+  if (st.isSymbolicLink() || !st.isDirectory() || fs.realpathSync(bin) !== path.join(fs.realpathSync(vibe), "discarded-calcs")) {
+    throw new RunToolsError("path_not_allowed", ".vibe/discarded-calcs/ 不是普通子目录(可能被换成了符号链接),不往里挪文件");
+  }
+  return bin;
+}
+
+/** 归档里不覆盖已有文件:同一毫秒挪两次同名文件,也各留一份 */
+function freeTarget(bin: string, name: string): string {
+  const stamp = Date.now();
+  for (let n = 0; ; n++) {
+    const candidate = path.join(bin, n ? `${stamp}-${n}-${name}` : `${stamp}-${name}`);
+    try { fs.lstatSync(candidate); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return candidate; throw e; }
+  }
+}
+
+/**
+ * 这份结果写进 `output_file` 之后,引用还成不成立。入口那道检查只看「调用前」,两种情况它看不到:
+ * - 成功的计算却没有输入引用:validator 第 4 节必拒,落盘就又回到「阶段末才知道、文件删不掉」;
+ * - 用同一个文件名重算:旧记录的 id 随之消失,引用它的计算(包括这一份自己)当场悬空。
+ * 返回错误码和要告诉模型的话;没问题返回 null。
+ */
+function postWriteProblem(ctx: Pick<RunToolsContext, "runDir">, outputFile: string, record: Record<string, unknown>): { code: string; message: string } | null {
+  const refs = Array.isArray(record.inputs_refs) ? record.inputs_refs as { ref_type?: unknown; ref_id?: unknown }[] : [];
+  const status = (record.output as { status?: unknown } | undefined)?.status;
+  if (status === "ok" && !refs.length) {
+    return { code: "missing_inputs", message: "这次计算成功了,但没有带任何输入引用(evidence_ids / calculation_ids),validator 会拒收这份记录,所以本次没有写入 calcs/。" +
+      "请带上它实际用到的 ev- / calc- id 重算;没有可引用的输入,就别算这一项,按方法手册写进当前阶段 stage_output 的 gaps。" };
+  }
+  const target = path.join(ctx.runDir, "calcs", outputFile);
+  const oldId = (readJsonIfExists<{ calculation_id?: unknown }>(target) ?? {}).calculation_id;
+  if (typeof oldId !== "string" || !oldId || oldId === record.calculation_id) return null;
+  // 🔴 「别的文件」不含指向 output_file 这个目录项的链接:写入是换掉这个目录项,链接跟着指到新内容,
+  //    旧 id 照样消失(审查第二轮 P2)。硬链接是另一个目录项,旧内容留着,算真副本。
+  const realOf = (f: string) => { try { return fs.realpathSync(f); } catch { return f; } };
+  const realTarget = path.join(realOf(path.dirname(target)), outputFile);
+  const others = loadCalcs(ctx.runDir).filter(({ file }) => path.basename(file) !== outputFile && realOf(file) !== realTarget);
+  if (others.some(({ record: r }) => r?.calculation_id === oldId)) return null;   // 别的文件里还有同一个 id,覆盖不会让它消失
+  const cites = (list: unknown) => Array.isArray(list) &&
+    list.some((x) => (x as { ref_type?: unknown })?.ref_type === "calculation" && (x as { ref_id?: unknown })?.ref_id === oldId);
+  const users = [
+    ...(cites(refs) ? ["这次的结果本身"] : []),
+    ...others.filter(({ record: r }) => cites(r?.inputs_refs)).map(({ file }) => path.basename(file)),
+  ];
+  if (!users.length) return null;
+  return { code: "would_orphan_reference", message:
+    `${outputFile} 里现有的计算 ${oldId} 正被 ${users.join("、")} 引用;用同名文件覆盖后这个 id 就不存在了,引用会悬空,所以本次没有写入。` +
+    "请换一个新的 output_file(两位数字 + 下划线 + 名字)写这次的结果。" };
+}
+
 export function runCalculation(ctx: RunToolsContext, input: {
   function: string; args: Record<string, unknown>; evidence_ids?: string[]; calculation_ids?: string[]; output_file: string;
 }): Record<string, unknown> {
@@ -157,10 +322,26 @@ export function runCalculation(ctx: RunToolsContext, input: {
       "请改用其中一个具体函数,并给出它需要的 args 与 evidence_ids。");
   }
   if (!CALC_FILE_RE.test(input.output_file)) throw new RunToolsError("bad_output_file", "output_file 必须形如 NN_name.json(两位数字 + 下划线 + 小写标识符)");
+  // 🔴 引用必须**在本次运行里真实存在**,在落盘前就拦(#62)。只查格式时,模型编出来的 calc-/ev- id
+  //    照样写进 calcs/,要等阶段结束 validator 才报;那时模型已经没法删掉这份文件,
+  //    重试只会另写一份,坏文件一直拖着本阶段和后面所有阶段失败。当场报错,它才能改用真实 id 或写缺口。
+  const wantEvidence = [...new Set(input.evidence_ids ?? [])];
+  const wantCalcs = [...new Set(input.calculation_ids ?? [])];
+  if (wantEvidence.length || wantCalcs.length) {
+    const known = knownReferenceIds(ctx);
+    const unknown = [...wantEvidence.filter((id) => !known.evidence.has(id)).map((id) => `evidence ${id}`),
+      ...wantCalcs.filter((id) => !known.calculation.has(id)).map((id) => `calculation ${id}`)];
+    if (unknown.length) {
+      throw new RunToolsError("unknown_reference",
+        `这些引用在本次运行里不存在:${unknown.slice(0, 8).join("、")}${unknown.length > 8 ? ` 等 ${unknown.length} 个` : ""}。本次没有写入 calcs/。` +
+        "请先用 list_run_files / read_run_file 查到真实的 ev- / calc- id 再算;如果需要的输入本次确实没有" +
+        "(比如必需取数失败、上游计算没做成),不要编 id,按方法手册把这一项写进当前阶段 stage_output 的 gaps。");
+    }
+  }
   const calcDir = runSubdir(ctx, "calcs", true)!;
   const scratchDir = runSubdir(ctx, ".vibe", true)!;
   const ownersFile = path.join(ctx.runDir, CALC_OWNERS_REL);
-  const owners = readJsonIfExists<Record<string, string>>(ownersFile) ?? {};
+  const owners = readCalcOwners(ctx);
   const target = path.join(calcDir, input.output_file);
   if (fs.existsSync(target) && owners[input.output_file] !== stage) {
     throw new RunToolsError("calc_owned_by_other_stage", `${input.output_file} 已由 ${owners[input.output_file] ?? "先前运行"} 阶段创建，当前 ${stage} 阶段不得覆盖`);
@@ -186,6 +367,8 @@ export function runCalculation(ctx: RunToolsContext, input: {
   //    而 validator 负责不把它们当有效计算(validator.ts:279 起:"只收没有失败的;
   //    output.status=error 的记录也带着合法 calculation_id 与函数名")。
   //    ⇒ 在这里加退出码拦截,反而会让失败的计算在账本上凭空消失。改这段前先读那一段。
+  const problem = postWriteProblem(ctx, input.output_file, record);
+  if (problem) throw new RunToolsError(problem.code, problem.message);
   atomicWrite(target, `${JSON.stringify(record, null, 2)}\n`);
   owners[input.output_file] = stage;
   writeJson(ownersFile, owners);

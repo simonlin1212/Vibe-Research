@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import { CONSTITUTION_REL, stages, fetchEnv, makeConfig, type RunApiInfo, type RunConfig, type Stage } from "../src/config.ts";
 import { saveLedger, type FetchExecutor } from "../src/fetchrun.ts";
@@ -565,6 +565,116 @@ test("validator 不过 → 自动补跑并把报错带进提示词;仍不过 →
   assert.equal(r.manifest.stages.find((s) => s.stage === "profile")?.status, "complete");
   assert.equal(r.manifest.stages.find((s) => s.stage === "risk")?.status, "failed");
   assert.equal(r.status, "failed");
+});
+
+/** 模拟模型经受控工具写进 calcs/ 一份引用了不存在证据的计算(#62):文件照写,owner 表记本阶段 */
+function writeDanglingCalc(c: RunConfig, stage: Stage, name: string): void {
+  writeJson(path.join(c.runDir, "calcs", name), CALC("ratio", cid(99), [E("ev-999999")]));
+  const ownersFile = path.join(c.runDir, ".vibe", "calc-owners.json");
+  const owners = fs.existsSync(ownersFile) ? JSON.parse(fs.readFileSync(ownersFile, "utf8")) as Record<string, string> : {};
+  writeJson(ownersFile, { ...owners, [name]: stage });
+}
+
+test("🔴 上一轮写坏的计算文件:重试前由编排器移走,这一轮能过,后面的阶段不被连累(#62)", async () => {
+  const repo = tmpRepo();
+  const cfg = makeConfig({ symbol: "300308", market: "SZ", repoRoot: repo, runId: "t62a", python: "false", maxRetries: 1 });
+  const behave: Behaviour = (stage, attempt, c) => {
+    goodAgent(stage, attempt, c);
+    if (stage === "financials" && attempt === 1) writeDanglingCalc(c, stage, "09_ratio.json");
+  };
+  const runner = new FakeRunner(behave, cfg);
+  const r = await runResearch(cfg, deps(runner, fakeFetch()));
+  const fin = runner.calls.filter((x) => x.stage === "financials");
+  assert.equal(fin.length, 2, "第一轮校验不过,应当补跑一次");
+  assert.ok(fin[1].prompt.includes("编排器已把上一轮写坏的计算文件移出 calcs/") && fin[1].prompt.includes("09_ratio.json"),
+    "补跑的提示词要告诉模型那份文件已经被移走");
+  assert.ok(!fin[1].prompt.includes("09_ratio.json 引用了不存在的"), "已经移走的文件,不该再叫模型去修它");
+  assert.ok(!fs.existsSync(path.join(cfg.runDir, "calcs", "09_ratio.json")));
+  assert.equal(fs.readdirSync(path.join(cfg.runDir, ".vibe", "discarded-calcs")).length, 1, "移走的文件留在 .vibe/discarded-calcs/ 备查");
+  for (const s of r.manifest.stages) assert.notEqual(s.status, "failed", `${s.stage} 不该失败:${s.errors.slice(0, 2).join("; ")}`);
+  assert.equal(r.status, "complete");
+});
+
+test("🔴 补跑用完仍写坏:本阶段照记 failed,但坏文件要移走,不能拖着后面每个阶段一起 failed(#62 的连环失败)", async () => {
+  const repo = tmpRepo();
+  const cfg = makeConfig({ symbol: "300308", market: "SZ", repoRoot: repo, runId: "t62b", python: "false", maxRetries: 1 });
+  const behave: Behaviour = (stage, attempt, c) => {
+    goodAgent(stage, attempt, c);
+    if (stage === "financials") writeDanglingCalc(c, stage, "09_ratio.json");   // 每一轮都写坏
+  };
+  const runner = new FakeRunner(behave, cfg);
+  const r = await runResearch(cfg, deps(runner, fakeFetch()));
+  const byStage = Object.fromEntries(r.manifest.stages.map((s) => [s.stage, s]));
+  assert.equal(byStage.financials?.status, "failed");
+  assert.ok(byStage.financials?.errors.some((e) => e.includes("09_ratio.json 引用了不存在的 evidence ev-999999")), "原始报错要留在本阶段的记录里");
+  assert.ok(byStage.financials?.errors.some((e) => e.includes("编排器已把本阶段写坏的计算文件移到 .vibe/discarded-calcs/")), "manifest 要写明移走了什么");
+  for (const s of ["estimates", "valuation", "risk", "report"]) {
+    assert.ok(byStage[s], `${s} 应当照常跑完`);
+    assert.equal(byStage[s]!.validator_ok, true, `${s} 被前面阶段留下的坏文件连累了:${byStage[s]!.errors.slice(0, 2).join("; ")}`);
+    assert.notEqual(byStage[s]!.status, "failed");
+  }
+  assert.equal(r.status, "failed", "有阶段 failed,整次运行照样 failed —— 清理不是把失败藏起来");
+});
+
+test("🔴 报告重写轮写坏的计算同样移走;成稿那轮留下的清理说明不被重写冲掉(#62 审查)", async () => {
+  const repo = tmpRepo();
+  const cfg = makeConfig({ symbol: "300308", market: "SZ", repoRoot: repo, runId: "t62c", python: "false", maxRetries: 0, gateRetries: 2 });
+  const behave: Behaviour = (stage, attempt, c) => {
+    if (attempt < 100) goodAgent(stage, attempt, c);
+    const rp = path.join(c.runDir, "report.md");
+    if (stage === "report" && attempt === 1) {
+      fs.writeFileSync(rp, fs.readFileSync(rp, "utf8").replace("- ok", "- 建议建仓"));   // 命中 gate,逼出重写轮
+      writeDanglingCalc(c, stage, "09_ratio.json");
+    }
+    if (stage === "report" && attempt >= 100) {
+      fs.writeFileSync(rp, fs.readFileSync(rp, "utf8").replace("- 建议建仓", "- 数据 / 框架 / 裁决点"));
+      writeDanglingCalc(c, stage, "10_ratio.json");   // 重写轮也调了 calculate,又写坏一份
+    }
+  };
+  const runner = new FakeRunner(behave, cfg);
+  const r = await runResearch(cfg, deps(runner, fakeFetch()));
+  assert.ok(runner.calls.some((x) => x.stage === "report" && x.attempt >= 100), "应当进入重写轮");
+  for (const name of ["09_ratio.json", "10_ratio.json"]) assert.ok(!fs.existsSync(path.join(cfg.runDir, "calcs", name)), `${name} 应当被移走`);
+  assert.equal(fs.readdirSync(path.join(cfg.runDir, ".vibe", "discarded-calcs")).length, 2);
+  const errors = r.manifest.stages.find((s) => s.stage === "report")?.errors ?? [];
+  const notes = errors.filter((e) => e.startsWith("编排器已把本阶段写坏的计算文件移到 .vibe/discarded-calcs/"));
+  assert.ok(notes.some((e) => e.includes("09_ratio.json")), `成稿那轮的清理说明被冲掉了:${errors.join(" | ")}`);
+  assert.ok(notes.some((e) => e.includes("10_ratio.json")), `重写轮的清理说明没写:${errors.join(" | ")}`);
+  assert.ok(runner.logs.some((l) => l.type === "calcs.discarded"));
+});
+
+test("🔴 重试前清理时 owner 表写不进去:补跑照样知道文件已挪走,阶段记录写明 owner 表没更新(#62 第二轮审查)", async () => {
+  const repo = tmpRepo();
+  const cfg = makeConfig({ symbol: "300308", market: "SZ", repoRoot: repo, runId: "t62d", python: "false", maxRetries: 1 });
+  let armed = false;
+  const behave: Behaviour = (stage, attempt, c) => {
+    goodAgent(stage, attempt, c);
+    if (stage === "financials" && attempt === 1) { writeDanglingCalc(c, stage, "09_ratio.json"); armed = true; }
+  };
+  // 下一次写 owner 表就是编排器清理那一次:让它失败一回
+  const realRename = fs.renameSync;
+  const fail = mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (armed && path.basename(String(to)) === "calc-owners.json") {
+      armed = false;
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    }
+    return realRename(from, to);
+  });
+  try {
+    const runner = new FakeRunner(behave, cfg);
+    const r = await runResearch(cfg, deps(runner, fakeFetch()));
+    const fin = runner.calls.filter((x) => x.stage === "financials");
+    assert.equal(fin.length, 2);
+    assert.ok(fin[1].prompt.includes("编排器已把上一轮写坏的计算文件移出 calcs/") && fin[1].prompt.includes("09_ratio.json"),
+      "文件确实挪走了:补跑的提示词照样要说,不能当成什么都没挪");
+    assert.ok(!fin[1].prompt.includes("还留在 calcs/"), "不能告诉模型文件还在 calcs/");
+    assert.ok(!fs.existsSync(path.join(cfg.runDir, "calcs", "09_ratio.json")));
+    const finRec = r.manifest.stages.find((s) => s.stage === "financials");
+    assert.ok(finRec?.errors.some((e) => e.startsWith("编排器清理本阶段写坏的计算文件时出错") && e.includes("calc-owners.json") && e.includes("ENOSPC")),
+      `阶段记录要写明 owner 表没更新:${finRec?.errors.join(" | ")}`);
+    assert.ok(runner.logs.some((l) => l.type === "calcs.discard_owners_failed"));
+    for (const s of r.manifest.stages) assert.notEqual(s.status, "failed", `${s.stage} 不该失败:${s.errors.slice(0, 2).join("; ")}`);
+  } finally { fail.mock.restore(); }
 });
 
 test("合规 gate 命中 → 重写 → 复验通过 → complete;报告首行状态与推导不一致时被归一", async () => {
