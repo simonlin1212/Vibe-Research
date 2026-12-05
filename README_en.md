@@ -4,14 +4,14 @@
 
 <p align="center">
   <b>A research workbench for China A-shares, US stocks, and Hong Kong stocks</b><br>
-  Watchlist and holdings · Daily review · Industry news · Industry research · Company deep dive · Backtesting · Document library · 168 data endpoints
+  Watchlist and holdings · Daily review · Industry news · Industry research · Company deep dive · Backtesting · Document library · 171 data endpoints
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow"></a>
   <a href="CHANGELOG.md"><img alt="Source v2.2.8" src="https://img.shields.io/badge/source-v2.2.8-F35D2B"></a>
   <img alt="Markets: CN, US, HK" src="https://img.shields.io/badge/markets-CN%20%7C%20US%20%7C%20HK-0b7285">
-  <img alt="168 data endpoints" src="https://img.shields.io/badge/data-168%20endpoints-2f9e44">
+  <img alt="171 data endpoints" src="https://img.shields.io/badge/data-171%20endpoints-2f9e44">
   <img alt="AI: Claude Code, Codex, WorkBuddy, or a model API" src="https://img.shields.io/badge/AI-Claude%20Code%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20API-black">
 </p>
 
@@ -30,7 +30,8 @@
 Vibe Research is a research workbench for China A-shares, US stocks, and Hong Kong stocks. Open it to see the indices, your watchlist, and your holdings P&L first, then review the market, follow the news, research industries and companies, and test ideas, all in one page, and your research records and documents stay on your own computer.
 
 - **8 primary sections**: Home, Daily review, Industry news, Industry research, Research tools, My stocks, Library, and Connect AI. Home opens with China and global indices, then your watchlist and holdings (with holdings P&L and today's P&L, prices refreshing on their own while markets are open), and the chat below them. Sections with several pages fold them into a second level; Research tools, for example, holds Company deep dive, Bull/bear debate, Backtesting, and Candidate pool, and Industry research lists each sector directly.
-- **168 data endpoints** (35 layers) across CN, US, and HK: quotes, candles, tick trades, financial statements, consensus, filings, reports, fund flows, Southbound flows and A/H premiums, top-10 shareholders, revenue breakdowns, US and HK company profiles, dividends, and earnings release dates, options, index constituents and valuation, futures and commodities, earnings previews / institutional visits / insider trades / buybacks / share pledges / dragon-tiger list / lock-up expiries, convertible bonds, SEC / FINRA / CBOE, news, macro data, industry thermometers, hiring, and more.
+- **171 data endpoints** (35 layers) across CN, US, and HK: quotes, candles, tick trades, financial statements, consensus, filings, reports, fund flows, Southbound flows and A/H premiums, top-10 shareholders, revenue breakdowns, US and HK company profiles, dividends, and earnings release dates, options, index constituents and valuation, futures and commodities, earnings previews / institutional visits / insider trades / buybacks / share pledges / dragon-tiger list / lock-up expiries, convertible bonds, SEC / FINRA / CBOE, news, macro data, industry thermometers, hiring, and more.
+  The local candidate includes three offline governance endpoints verified with NVDA, MSFT, Hygon Information and a JS Global Lifestyle Form 3A. Official v2.2.8 shipped with 168 endpoints.
 - **Six-stage company research (A-shares, Hong Kong, US)**: company profile → financials → earnings expectations → valuation → risk → report. Raw data keeps its source; derived figures keep their calculations.
 - **Document library**: import PDFs, Word files, and more; search them, ask questions, and follow citations back to the source text.
 - **Backtests and portfolio checkups**: describe an idea in chat and backtest it against an index, with cumulative-return, drawdown, monthly, and yearly charts; record holdings as individual transactions and check them by currency for returns, concentration, risk contribution, industry exposure, and correlation, or replay past market drawdowns at today's weights.
@@ -241,7 +242,7 @@ Verdict criteria and falsifiers that are due and not yet judged sit at the top o
 
 ## Data and markets
 
-The data registry has **168 endpoints across 35 layers**. The 7 SEC endpoints need an SEC contact filled in on the Connect AI page (or the `VRA_SEC_CONTACT` environment variable); without it they say what's missing. Coverage includes quotes, candles, tick trades, financial statements, consensus, filings, reports, fund flows, positioning, Southbound flows, A/H premiums, company profiles, options, indices, futures and commodities, corporate events, convertible bonds, SEC / FINRA / CBOE, news, macro data, industry thermometers, hiring, restrictions, and data calendars. A-share data is synced to [a-stock-data](https://github.com/simonlin1212/a-stock-data) v3.10.1; US and Hong Kong data to [global-stock-data](https://github.com/simonlin1212/global-stock-data) v2.0.3.
+The data registry has **171 endpoints across 35 layers**. The 7 SEC endpoints need an SEC contact filled in on the Connect AI page (or the `VRA_SEC_CONTACT` environment variable); without it they say what's missing. Coverage includes quotes, candles, tick trades, financial statements, consensus, filings, reports, fund flows, positioning, Southbound flows, A/H premiums, company profiles, options, indices, futures and commodities, corporate events, convertible bonds, SEC / FINRA / CBOE, news, macro data, industry thermometers, hiring, restrictions, and data calendars. A-share data is synced to [a-stock-data](https://github.com/simonlin1212/a-stock-data) v3.10.1; US and Hong Kong data to [global-stock-data](https://github.com/simonlin1212/global-stock-data) v2.0.3.
 
 | | A-shares | US | Hong Kong |
 |---|---|---|---|
@@ -472,7 +473,7 @@ Home (indices · watchlist · holdings · chat) · review · industry news · in
         │
         ▼
 Research layer
-168 data endpoints · six-stage research workflow · calc · validator · report archive
+171 data endpoints · six-stage research workflow · calc · validator · report archive
         │
         ▼
 Local Agent Runtime and Model Provider
@@ -641,7 +642,7 @@ The baseline is the [v1.2.0 release](https://github.com/simonlin1212/Vibe-Resear
 | Research execution | Hooks on macOS / Linux, controlled MCP on Windows | Five controlled tools only, on every platform and with every AI source; the product runs the completion check |
 | Where it runs | Local only | Can also run on a cloud computer and be opened remotely through a link with an access token (remote mode) |
 | `AGENTS.md` | The research constitution | The research constitution moved to `methodology/constitution.md`; `AGENTS.md` now holds deployment, interface, and maintenance notes |
-| Data endpoints | 117 in 30 layers | 168 in 35 layers (synced with a-stock-data v3.10.1) |
+| Data endpoints | 117 in 30 layers | Official v2.2.8 has 168 across 35 layers (synced with a-stock-data v3.10.1). The local candidate has 171, including three offline governance endpoints verified with US samples (NVDA and MSFT), a CN sample (Hygon Information) and an HK sample (JS Global Lifestyle Form 3A). |
 | Installation | Source install (Mac client withdrawn) | Source install, plus Windows / macOS portable packages |
 | Update notice | None | Checks the latest GitHub release once a day and shows a one-line notice at the top of the page |
 

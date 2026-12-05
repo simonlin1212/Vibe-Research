@@ -18,7 +18,7 @@ from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from common import atomic_write_json, finish, lib_versions, norm_ticker, now_iso, record_error, redact_text, result_skeleton  # noqa: E402
+from common import LocalInputError, atomic_write_json, finish, lib_versions, norm_ticker, now_iso, record_error, redact_text, result_skeleton  # noqa: E402
 from sources._http import DataNotAvailable, assert_us_ticker, capture, norm_hk  # noqa: E402
 from core.stdio_utf8 import force_utf8_stdio
 
@@ -137,6 +137,10 @@ def main() -> None:
                 # 只读、且只读编排器自己的确定性产物;端点必须在注册表显式声明 pass_out_dir。
                 call_args["out_dir"] = a.out_dir
             result = fn(**call_args)
+            # Some local sources verify the origin when they open the input.
+            if cap.source != ctx["source"]:
+                ctx["source"] = cap.source
+                res["extra"]["endpoint"]["source"] = cap.source
             ctx["raw_ref"] = cap.last_raw_ref
             ctx["raws"] = cap.raws
             mapped = mapper(result, ctx)  # mapper 也在 capture 内:extracted() / record_raw() 仍能落盘
@@ -157,6 +161,9 @@ def main() -> None:
     except DataNotAvailable as e:
         record_error(res, ctx["source"], ctx["endpoint"], e)
         res["extra"]["degraded"] = "该日 / 该标的无数据(非错误)"
+    except LocalInputError as e:
+        # Preserve the public ValueError diagnostic without file paths from a traceback.
+        record_error(res, ctx["source"], ctx["endpoint"], ValueError(str(e)))
     except Exception as e:  # noqa: BLE001
         record_error(res, ctx["source"], ctx["endpoint"], e)
         res["extra"]["traceback_tail"] = redact_text(traceback.format_exc()[-600:])

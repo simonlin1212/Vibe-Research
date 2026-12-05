@@ -312,8 +312,8 @@ export async function fetchEndpoint(
       if (ep.module === "legacy") throw new ServiceError("args_unsupported", `端点 ${ep.id} 是 legacy 脚本,不接受 args`);
       argv.push("--args", JSON.stringify(args));
     }
-    // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
-    const extra: Record<string, string> = {};
+    // 取数进程:最小环境 + 当前上下文的数据根 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
+    const extra: Record<string, string> = { VRA_DATA_ROOT: path.resolve(ctx.dataRoot) };
     const authValue = ep.auth_env ? authEnvValue(ep.auth_env, ctx.dataRoot) : undefined;
     if (ep.auth_env && authValue) extra[ep.auth_env] = authValue;
     if (process.env.VRA_ALLOW_INSECURE_TLS) extra.VRA_ALLOW_INSECURE_TLS = process.env.VRA_ALLOW_INSECURE_TLS;
