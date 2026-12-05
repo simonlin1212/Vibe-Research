@@ -950,3 +950,108 @@ export function notWired<T = never>(what: string): Promise<T> {
 export function throwNotWired(what: string): never {
   throw notWiredError(what);
 }
+
+export interface SecGovernanceItem {
+  kind?: never;
+  evidence_id: string;
+  accession_number: string;
+  filing_date: string;
+  form_type: string;
+  reporting_owner_name: string;
+  reporting_owner_cik: string;
+  role_director: boolean;
+  amends_accession_number?: string;
+  snapshot_version?: string;
+  metadata_source: string;
+  xpath: string;
+}
+
+export interface SecGovernanceSource {
+  kind?: never;
+  accession_number: string;
+  xpath: string;
+  reporting_owner_name: string;
+  node_text: string;
+  raw_sha256: string;
+}
+
+export interface CnOwnershipItem {
+  kind: "cn_ownership_change";
+  evidence_id: string;
+  stockCode: string;
+  secName: string;
+  announcementId: string;
+  issuer_announcement_number: string;
+  disclosure_date: string;
+  disclosure_timezone: "Asia/Shanghai";
+  shareholder_name: string;
+  change_direction: "减持";
+  change_method: string;
+  change_period: { start: string; end: string };
+  change_shares: number;
+  average_price: "UNKNOWN";
+  per_trade_details: "UNKNOWN";
+}
+
+export interface CnOwnershipSource {
+  kind: "cn_ownership_change";
+  announcementId: string;
+  page: number;
+  section: string;
+  source_excerpt: string;
+  official_disclosure_url: string;
+  raw_sha256: string;
+}
+
+export interface HkForm3aItem {
+  kind: "hk_form3a";
+  evidence_id: string;
+  stock_code: string;
+  serial_number: string;
+  form_type: "3A";
+  issuer_name: string;
+  share_class: "Ordinary Shares";
+  issued_shares_in_class: number;
+  director_name: string;
+  director_name_zh: string;
+  event_date: string;
+  filing_date: string;
+  disclosure_timezone: "Asia/Hong_Kong";
+  awareness_date: null;
+  event_code: "1101";
+  capacity_code: "2101";
+  shares_involved: number;
+  currency: "HKD";
+  highest_price_per_share: string;
+  average_price_per_share: string;
+  long_before_shares: number;
+  long_before_percent: string;
+  long_after_shares: number;
+  long_after_percent: string;
+  beneficial_long_shares: number;
+  short_position: { event: null; before: null; after: null };
+  related_interests_note: string;
+}
+
+export interface HkForm3aSource {
+  kind: "hk_form3a";
+  symbol: string;
+  serial_number: string;
+  boxes: number[];
+  source_excerpt: string;
+  official_disclosure_url: string;
+  raw_sha256: string;
+}
+
+export type GovernanceItem = SecGovernanceItem | CnOwnershipItem | HkForm3aItem;
+export type GovernanceSource = SecGovernanceSource | CnOwnershipSource | HkForm3aSource;
+
+export function governanceList(symbol: string, signal: AbortSignal) {
+  return call<{ status: "ok" | "partial" | "empty"; items: GovernanceItem[]; missing: string[] }>(
+    `/view/governance_evidence?${new URLSearchParams({ symbol })}`, { signal });
+}
+
+export function governanceSource(symbol: string, id: string, signal: AbortSignal) {
+  return call<GovernanceSource>(
+    `/view/governance_evidence?${new URLSearchParams({ symbol, evidence_id: id })}`, { signal });
+}

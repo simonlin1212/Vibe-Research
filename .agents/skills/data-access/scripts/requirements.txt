@@ -5,3 +5,4 @@ lxml>=4.9
 akshare>=1.12
 baostock>=0.9
 mootdx==0.11.7
+pypdf==6.21.4

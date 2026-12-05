@@ -12,6 +12,7 @@ import { FinanceDeepTargetResolver } from "./deep_target.ts";
 import { registerSchedule } from "../notify.ts";
 import { FINANCE_SCHEDULE } from "./schedule.ts";
 import { registerView } from "../views.ts";
+import { governanceEvidence } from "./governance_evidence.ts";
 import { eventCalendar } from "./events.ts";
 import { verdictReview } from "./verdicts.ts";
 import { candidatePool } from "./candidates.ts";
@@ -33,3 +34,4 @@ registerView({ id: "earnings_brief", label: "财报前瞻与复盘", run: earnin
 registerView({ id: "share_card", label: "研究分享卡", run: shareCard });
 registerView({ id: "holdings", label: "持仓", run: holdingsView, act: holdingsAct });
 registerView({ id: "holdings_perf", label: "持仓收益率", run: holdingsPerf });
+registerView({ id: "governance_evidence", label: "申报人治理证据", run: governanceEvidence });

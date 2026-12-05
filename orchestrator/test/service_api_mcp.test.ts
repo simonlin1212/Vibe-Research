@@ -146,7 +146,7 @@ function fakeNodeExecutable(dir: string, name: string, source: string): string {
 }
 
 /** 假仓库:真实注册表 + 假取数器(fetch_endpoint.py 替身,不联网,回显 args 与选定环境变量)+ 假运行目录 */
-function fakeCtx(): ServiceContext {
+function fakeCtx(reportDataRoot = false): ServiceContext {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "vra-svc-"));
   fs.mkdirSync(path.join(repo, "datasources"));
   fs.copyFileSync(path.join(REPO, "datasources", "registry.json"), path.join(repo, "datasources", "registry.json"));
@@ -156,7 +156,7 @@ function fakeCtx(): ServiceContext {
 a=sys.argv; ep=a[a.index('--endpoint')+1]; out=a[a.index('--out-dir')+1]; sym=a[a.index('--symbol')+1] if '--symbol' in a else 'MARKET'
 extra=json.loads(a[a.index('--args')+1]) if '--args' in a else {}
 os.makedirs(os.path.join(out,'raw'),exist_ok=True); open(os.path.join(out,'raw','fake.json'),'w').write('{}')
-envs={k:os.environ.get(k) for k in ('IWENCAI_API_KEY','VRA_SEC_CONTACT','OPENAI_API_KEY','MY_SECRET_TOKEN','VRA_ALLOW_INSECURE_TLS')}
+envs={k:os.environ.get(k) for k in ('IWENCAI_API_KEY','VRA_SEC_CONTACT','OPENAI_API_KEY','MY_SECRET_TOKEN','VRA_ALLOW_INSECURE_TLS'${reportDataRoot ? ",'VRA_DATA_ROOT'" : ""})}
 env={"script":ep,"symbol":sym,"market":"SZ","status":"ok","fetched_at":"2026-01-01T00:00:00+08:00","primary_source":"fake","used_sources":["fake"],"evidence":[{"id":"ev-abcdef","symbol":sym,"market":"SZ","field":"f","value":1,"unit":"个","currency":"n/a","period":"2026-01-01","as_of":"2026-01-01","source":"fake","endpoint":ep,"fetched_at":"2026-01-01T00:00:00+08:00","adjustment":"not_applicable","raw_ref":"raw/fake.json"}],"extra":{"args":extra,"envs":envs},"errors":[],"missing":[]}
 json.dump(env, open(os.path.join(out,'fetch',ep+'.json'),'w')); print(json.dumps(env)); sys.stderr.write('token=abc123 https://x/y?key=SECRET\\n'); sys.exit(0)
 `);
@@ -389,6 +389,24 @@ test("service:端点列表 / 取数(子进程 + 落 .local/mcp,只带 auth_env,s
   assert.throws(() => knowledgeRecall(ctx, "300308", "XX"), (e: unknown) => e instanceof ServiceError && e.code === "bad_market");
   const red = redact("x ?token=abc&key=def https://h/p?sig=1 api_key: sk-1");
   assert.ok(!red.includes("abc") && !red.includes("def") && !red.includes("sig=1") && !red.includes("sk-1") && red.includes("***"), red);
+});
+
+test("fetchEndpoint passes the resolved context data root instead of the host data root", async (t) => {
+  const ctx = fakeCtx(true);
+  ctx.dataRoot = path.join(ctx.repoRoot, "custom-data");
+  const previous = process.env.VRA_DATA_ROOT;
+  process.env.VRA_DATA_ROOT = path.join(ctx.repoRoot, "host-decoy");
+  t.after(() => {
+    if (previous === undefined) delete process.env.VRA_DATA_ROOT;
+    else process.env.VRA_DATA_ROOT = previous;
+    fs.rmSync(ctx.repoRoot, { recursive: true, force: true });
+  });
+  const result = await fetchEndpoint(ctx, { endpoint: "em_reports", symbol: "300308", session: "root-check", refresh: true });
+  assert.equal(result.exit_code, 0);
+  const envelope = result.envelope as { extra: { envs: Record<string, string | null> } };
+  assert.equal(envelope.extra.envs.VRA_DATA_ROOT, path.resolve(ctx.dataRoot));
+  assert.ok(fs.existsSync(path.join(ctx.dataRoot, "mcp/root-check/fetch/em_reports.json")));
+  assert.equal(fs.existsSync(process.env.VRA_DATA_ROOT!), false);
 });
 
 test("研究列表兼容真实画像 extra.name，优先证据名称且不猜测摘要", () => {
