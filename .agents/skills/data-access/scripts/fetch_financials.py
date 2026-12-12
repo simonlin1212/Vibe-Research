@@ -182,9 +182,15 @@ def src_eastmoney(digits: str, market: str, out_dir: str | None, periods: int, t
                 dates[name] = datetime.fromisoformat(row[name]).date().isoformat()
             except (KeyError, TypeError, ValueError):
                 reasons.append(f"invalid_{name.lower()}")
+        for name, value in dates.items():
+            if value < period:
+                reasons.append(f"{name.lower()}_before_report_date")
+        if "NOTICE_DATE" in dates and "UPDATE_DATE" in dates and dates["UPDATE_DATE"] < dates["NOTICE_DATE"]:
+            reasons.append("update_date_before_notice_date")
         if reasons:
-            issues.append({"period": period, "row": index, "reasons": reasons, "raw_ref": raw["raw_ref"],
-                           "raw_sha256": raw["sha256"]})
+            issues.append({"period": period, "row": index, "reasons": reasons, "REPORT_DATE": row["REPORT_DATE"],
+                           "NOTICE_DATE": row.get("NOTICE_DATE"), "UPDATE_DATE": row.get("UPDATE_DATE"),
+                           "raw_ref": raw["raw_ref"], "raw_sha256": raw["sha256"]})
             continue
         # 响应级元数据可包含未进入证据窗口的合格行。
         reports[period] = {"source": "eastmoney", "NOTICE_DATE": row["NOTICE_DATE"],
@@ -210,8 +216,7 @@ def src_eastmoney(digits: str, market: str, out_dir: str | None, periods: int, t
         record_error(res, "eastmoney", EM_REPORT, ValueError("东财按报告期接口未解析出累计扣非或累计基本每股收益"))
 
 
-def backfill_missing(res: dict, fallback: dict, periods: int, required_periods: int,
-                     *, report_conflicts: bool = False) -> int:
+def backfill_missing(res: dict, fallback: dict, periods: int, required_periods: int) -> int:
     known_periods = set(res["extra"]["periods"]) | set(fallback["extra"]["periods"])
     res["extra"]["periods"] = sorted(known_periods, reverse=True)[:periods]
     completeness(res, required_periods)
@@ -227,7 +232,7 @@ def backfill_missing(res: dict, fallback: dict, periods: int, required_periods: 
         key = (field, period)
         kept = present.get(key)
         if kept is not None:
-            if report_conflicts and kept["value"] != e["value"]:
+            if kept["value"] != e["value"]:
                 conflicts.append({"field": field, "period": period, "kept_value": kept["value"],
                                   "kept_source": kept["source"], "kept_evidence_id": kept["id"],
                                   "candidate_value": e["value"], "candidate_source": e["source"],
@@ -239,7 +244,7 @@ def backfill_missing(res: dict, fallback: dict, periods: int, required_periods: 
             present[key] = e
             added += 1
     if conflicts:
-        res["extra"]["source_conflicts"] = conflicts
+        res["extra"].setdefault("source_conflicts", []).extend(conflicts)
     completeness(res, required_periods)
     return added
 
@@ -298,7 +303,7 @@ def main() -> None:
         else:
             res["errors"].extend(fallback["errors"])
             if res["evidence"]:
-                if backfill_missing(res, fallback, args.periods, args.required_periods, report_conflicts=True):
+                if backfill_missing(res, fallback, args.periods, args.required_periods):
                     res["used_sources"].append("eastmoney")
                 res["extra"].update({key: value for key, value in fallback["extra"].items() if key != "periods"})
             else:

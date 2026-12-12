@@ -146,6 +146,117 @@ def test_sina_lrb_partial_backfill_also_fills_eps(run_financials):
     assert calls == [("sina_abstract", "300476"), ("sina_report", "sz300476")]
 
 
+
+def test_sina_lrb_backfill_reports_overlapping_conflicts(run_financials, tmp_path):
+    primary = abstract()
+    primary.loc[0, "20260930"] = None
+    payload = json.loads(lrb_response())
+    report = payload["result"]["data"]["report_list"]["20260930"]["data"]
+    report[1]["item_value"] = "850"
+    report[2]["item_value"] = "1.10"
+    content = json.dumps(payload).encode()
+
+    code, result, calls = run_financials(primary, content)
+    assert (code, result["status"], result["missing"]) == (2, "partial", [])
+    assert [source for source, _ in calls] == ["sina_abstract", "sina_report"]
+    cells = evidence_by_cell(result)
+    assert cells[REVENUE, PERIODS[0]]["source"] == "sina_report"
+    conflicts = result["extra"]["source_conflicts"]
+    assert {(c["field"], c["period"], c["candidate_value"]) for c in conflicts} == {
+        (PARENT, PERIODS[0], 850.0), (EPS, PERIODS[0], 1.10),
+    }
+    for conflict in conflicts:
+        kept = cells[conflict["field"], conflict["period"]]
+        assert conflict["kept_evidence_id"] == kept["id"]
+        assert conflict["kept_value"] == kept["value"]
+        assert conflict["kept_source"] == kept["source"] == "sina_abstract"
+        assert conflict["candidate_source"] == "sina_report"
+        assert (tmp_path / conflict["candidate_raw_ref"]).read_bytes() == content
+
+
+@pytest.mark.parametrize("lrb_first", [True, False], ids=["lrb-then-eastmoney", "eastmoney-then-lrb"])
+def test_backfill_conflicts_accumulate_across_both_source_orders(run_financials, lrb_first):
+    latest, previous = PERIODS[:2]
+    primary = abstract(PREVIOUS_PERIODS)
+    primary.loc[2, "20260630"] = None
+    if lrb_first:
+        primary.loc[0, "20260630"] = None
+    payload = json.loads(lrb_response())
+    for period in (latest, previous):
+        payload["result"]["data"]["report_list"][period.replace("-", "")]["data"][2]["item_value"] = "1.10"
+    rows = eastmoney_rows()
+    rows[1]["EPSJB"] = 1.40
+
+    code, result, calls = run_financials(primary, json.dumps(payload).encode(), eastmoney_response(rows))
+    assert (code, result["status"], result["missing"]) == (2, "partial", [])
+    first, second = ("sina_report", "eastmoney") if lrb_first else ("eastmoney", "sina_report")
+    assert [source for source, _ in calls] == ["sina_abstract", first, second]
+    cells = evidence_by_cell(result)
+    assert (cells[EPS, previous]["source"], cells[EPS, previous]["value"]) == ("sina_abstract", 1.25)
+    latest_value, candidate_value = (1.10, 1.25) if lrb_first else (1.25, 1.10)
+    assert (cells[EPS, latest]["source"], cells[EPS, latest]["value"]) == (first, latest_value)
+    conflicts = result["extra"]["source_conflicts"]
+    assert len(conflicts) == 3
+    assert {(c["field"], c["period"], c["kept_source"], c["candidate_source"], c["candidate_value"])
+            for c in conflicts} == {
+        (EPS, previous, "sina_abstract", "sina_report", 1.10),
+        (EPS, previous, "sina_abstract", "eastmoney", 1.40),
+        (EPS, latest, first, second, candidate_value),
+    }
+    for conflict in conflicts:
+        kept = cells[conflict["field"], conflict["period"]]
+        assert (conflict["kept_evidence_id"], conflict["kept_value"]) == (kept["id"], kept["value"])
+
+
+@pytest.mark.parametrize(("notice_date", "update_date", "reasons"), [
+    ("2026-09-29 00:00:00", "2026-11-02 00:00:00", ["notice_date_before_report_date"]),
+    ("2026-10-30 00:00:00", "2026-09-29 00:00:00", [
+        "update_date_before_report_date", "update_date_before_notice_date",
+    ]),
+    ("2026-10-30 00:00:00", "2026-10-28 00:00:00", ["update_date_before_notice_date"]),
+    ("2026-09-28 00:00:00", "2026-09-29 00:00:00", [
+        "notice_date_before_report_date", "update_date_before_report_date",
+    ]),
+])
+def test_eastmoney_rejects_inconsistent_dates_and_preserves_raw_diagnostics(
+    run_financials, tmp_path, notice_date, update_date, reasons,
+):
+    primary = abstract()
+    primary.loc[[2, 3], ["20260930", "20260630"]] = None
+    rows = eastmoney_rows()
+    rows[0].update(NOTICE_DATE=notice_date, UPDATE_DATE=update_date)
+    content = eastmoney_response(rows)
+
+    code, result, _ = run_financials(primary, eastmoney=content)
+    assert (code, result["status"]) == (2, "partial")
+    assert result["missing"] == [{"field": DEDUCTED, "period": PERIODS[0]}]
+    cells = evidence_by_cell(result)
+    assert (DEDUCTED, PERIODS[0]) not in cells and (EPS, PERIODS[0]) not in cells
+    assert cells[DEDUCTED, PERIODS[1]]["source"] == cells[EPS, PERIODS[1]]["source"] == "eastmoney"
+    assert result["extra"]["periods"] == list(PERIODS)
+    assert PERIODS[0] not in result["extra"]["eastmoney_reports"]
+    [issue] = result["extra"]["eastmoney_row_issues"]
+    assert (issue["period"], issue["window"], issue["reasons"]) == (PERIODS[0], "inside", reasons)
+    assert {name: issue[name] for name in ("REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE")} == {
+        name: rows[0][name] for name in ("REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE")
+    }
+    assert (tmp_path / issue["raw_ref"]).read_bytes() == content
+    assert issue["raw_sha256"] == hashlib.sha256(content).hexdigest()
+
+
+@pytest.mark.parametrize("date", ["2026-09-30 00:00:00", "2026-10-30 00:00:00"])
+def test_eastmoney_accepts_equal_report_notice_and_update_boundaries(run_financials, date):
+    primary = abstract()
+    primary.loc[2, "20260930"] = None
+    rows = eastmoney_rows()
+    rows[0].update(NOTICE_DATE=date, UPDATE_DATE=date)
+
+    code, result, _ = run_financials(primary, eastmoney=eastmoney_response(rows))
+    assert (code, result["status"], result["missing"]) == (2, "partial", [])
+    assert evidence_by_cell(result)[DEDUCTED, PERIODS[0]]["as_of"] == date[:10]
+    assert "eastmoney_row_issues" not in result["extra"]
+
+
 def test_eastmoney_after_lrb_keeps_partial_and_raw_provenance(run_financials, tmp_path):
     content = eastmoney_response(eastmoney_rows())
     code, result, calls = run_financials(None, lrb_response(eps_missing=PERIODS[0]), content)
