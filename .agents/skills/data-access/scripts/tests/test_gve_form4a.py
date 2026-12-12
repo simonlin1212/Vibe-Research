@@ -595,3 +595,44 @@ def test_nvda_rejects_an_unverifiable_owner_excerpt_even_when_the_xml_parses(tmp
     assert [row["error"] for row in envelope["errors"]] == ["ValueError: MISSING_SOURCE_NODE"]
     assert envelope["evidence"] == [] and envelope["extra"]["raw_files"] == []
     assert not list((output / "raw").glob("*"))
+
+
+@pytest.mark.parametrize("symbol,count", [("MSFT", 2), ("MSFT", 3), ("NVDA", 3)])
+def test_pairing_scope_preserves_each_filing_without_confirming_a_revision(tmp_path, monkeypatch, symbol, count):
+    root = tmp_path / "data"
+    monkeypatch.setenv("VRA_DATA_ROOT", str(root))
+    originals = write_nvda_pair(root)
+    if count == 3:
+        original, raw = originals[ORIGINAL]
+        accession = "0002152188-26-000004"
+        extra = {**original, "accession_number": accession, "file": accession + ".xml",
+                 "filing_date": "2026-09-10"}
+        originals[accession] = (extra, raw)
+    for accession, (entry, raw) in list(originals.items()):
+        if symbol != "NVDA":
+            raw = raw.replace(b">NVDA<", f">{symbol}<".encode())
+            entry["source"] = "sec"
+            entry.pop("snapshot_version", None)
+        _replace_filing_bytes(root, entry, raw)
+        originals[accession] = (entry, raw)
+    write_manifest(root, {symbol: [entry for entry, _ in originals.values()]})
+
+    output = tmp_path / "run"
+    code, envelope = run_cli(monkeypatch, symbol, output)
+    assert (code, envelope["status"], envelope["missing"]) == (2, "partial", ["amends_accession_number"])
+    assert envelope["errors"] == []
+    assert next(row for row in envelope["evidence"] if row["field"] == "amends_accession_number")["value"] == "UNKNOWN"
+    assert len(envelope["extra"]["filings"]) == count
+    for filing in envelope["extra"]["filings"]:
+        accession = filing["accession_number"]
+        entry, raw = originals[accession]
+        quantity = 160418 if accession == AMENDMENT else 172507
+        assert "pairing_evidence" not in filing
+        assert filing["verified_transaction"]["transaction_shares"] == quantity
+        assert filing["raw_sha256"] == entry["sha256"]
+        assert (output / filing["raw_ref"]).read_bytes() == raw
+        fields = {row["field"]: row for row in envelope["evidence"] if row["record_key"].split("|")[0] == accession}
+        assert fields["form"]["value"] == entry["form"]
+        assert fields["role_director"]["value"] is False
+        assert fields["transaction_shares"]["value"] == quantity
+        assert all(row["raw_ref"] == filing["raw_ref"] and row["source"] == entry["source"] for row in fields.values())

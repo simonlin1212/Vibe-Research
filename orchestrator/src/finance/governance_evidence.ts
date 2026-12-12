@@ -190,7 +190,7 @@ function secFilingsView(
       needsOriginal = true;
       continue;
     }
-    if (doc.symbol === pairedSymbol && (filings.size !== 2 || amendments.length !== 1)) throw invalidSource();
+    if (doc.symbol !== pairedSymbol || filings.size !== 2 || amendments.length !== 1) throw invalidSource();
     const key = item.amends_accession_number;
     const original = typeof key === "string" ? filings.get(key) : undefined;
     const proof = item.pairing_evidence;
@@ -236,6 +236,9 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
   const sourceUnavailable = () => new ServiceError("source_unavailable", "离线申报原文未通过核验");
   const invalidSource = () => new ServiceError("invalid_source", "离线治理样本清单或证据不完整");
 
+  if (process.platform === "win32") {
+    throw new ServiceError("unsupported_local_platform", "当前系统不支持安全的离线原件读取");
+  }
   // The CLI reads and validates the manifest relative to pinned directory handles.
   // Check the same fixed path under the service data root before delegating.
   try {
@@ -274,6 +277,9 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
     if (doc.errors.length === 1 && (unregistered || outsideMarket)) {
       if (id !== undefined) throw missingId();
       return { symbol: canonicalSymbol, status: "empty", items: [], missing: [] };
+    }
+    if (failure?.error === "ValueError: UNSUPPORTED_LOCAL_PLATFORM") {
+      throw new ServiceError("unsupported_local_platform", "当前系统不支持安全的离线原件读取");
     }
     if (failure?.error === "ValueError: INVALID_SAMPLE_MANIFEST") throw invalidSource();
     if (hkCode && failure?.error === "ValueError: UNSUPPORTED_FORM3A") {
@@ -333,7 +339,7 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
         source_excerpt: meta.source_excerpt, official_disclosure_url: meta.official_disclosure_url, raw_sha256: meta.raw_sha256 };
     }
     return { symbol: canonicalSymbol, status: doc.status, missing: doc.missing, items: [{
-      kind, evidence_id: quantity.id, stock_code: hkCode, serial_number: meta.serial_number,
+      kind, raw_sha256: meta.raw_sha256, evidence_id: quantity.id, stock_code: hkCode, serial_number: meta.serial_number,
       form_type: meta.form_type, issuer_name: meta.issuer_name, share_class: meta.share_class,
       issued_shares_in_class: meta.issued_shares_in_class, director_name: meta.director_name, director_name_zh: meta.director_name_zh,
       event_date: meta.event_date, filing_date: meta.filing_date, disclosure_timezone: meta.disclosure_timezone, awareness_date: null,
@@ -375,7 +381,7 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
         source_excerpt: meta.source_excerpt, official_disclosure_url: meta.official_disclosure_url, raw_sha256: meta.raw_sha256 };
     }
     return { symbol: canonicalSymbol, status: doc.status, missing: doc.missing, items: [{
-      kind, evidence_id: quantity.id, stockCode: canonicalSymbol, secName: meta.secName, announcementId: meta.announcementId,
+      kind, raw_sha256: meta.raw_sha256, evidence_id: quantity.id, stockCode: canonicalSymbol, secName: meta.secName, announcementId: meta.announcementId,
       issuer_announcement_number: meta.issuer_announcement_number, disclosure_date: meta.disclosure_date,
       disclosure_timezone: meta.disclosure_timezone, shareholder_name: shareholder, change_direction: direction,
       change_method: method, change_period: { start, end }, change_shares: quantity.value,
@@ -385,7 +391,8 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
   const meta = objectRecord(doc.extra);
   if (!meta || typeof meta.node_text !== "string" || typeof meta.accession_number !== "string"
       || !accessionPattern.test(meta.accession_number) || typeof meta.filing_date !== "string"
-      || !datePattern.test(meta.filing_date)) throw invalidSource();
+      || !datePattern.test(meta.filing_date) || typeof meta.raw_sha256 !== "string"
+      || !/^[a-f0-9]{64}$/.test(meta.raw_sha256)) throw invalidSource();
   const { form, evidenceId, isDirector, ownerCik, ownerName, shares, amends } =
     secFilingFields(doc.evidence, meta.accession_number, meta.filing_date, invalidSource);
   const missing = form === "4/A" ? amendmentField : symbol === pairedSymbol ? missingAmendment : undefined;
@@ -397,7 +404,7 @@ export async function governanceEvidence(ctx: ServiceContext, query: Record<stri
       node_text: meta.node_text, raw_sha256: meta.raw_sha256 };
   }
   return { symbol, status: doc.status, missing: doc.missing, items: [{
-    evidence_id: evidenceId, accession_number: meta.accession_number, filing_date: meta.filing_date,
+    evidence_id: evidenceId, raw_sha256: meta.raw_sha256, accession_number: meta.accession_number, filing_date: meta.filing_date,
     form_type: form, reporting_owner_cik: ownerCik, reporting_owner_name: ownerName, role_director: isDirector,
     ...(amends === undefined ? {} : { amends_accession_number: amends }),
     ...(meta.snapshot_version === undefined ? {} : { snapshot_version: meta.snapshot_version }),

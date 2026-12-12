@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { governanceSource, governanceList, type GovernanceItem, type GovernanceSource,
+import { ApiError, governanceSource, governanceList, type GovernanceItem, type GovernanceSource,
   type CnOwnershipItem, type CnOwnershipSource, type HkForm3aItem, type HkForm3aSource,
   type SecGovernanceItem, type SecGovernanceSource } from "../lib/backend";
 
@@ -47,10 +47,14 @@ export class GovernanceRequest {
         const source = await governanceSource(symbol, id, signal);
         if (request !== this.sequence) return;
         const item = this.state.items.find(item => item.evidence_id === id);
-        if (item && item.kind === undefined && (source.kind !== undefined
-            || source.accession_number !== item.accession_number
-            || ((item.raw_sha256 !== undefined || item.source !== undefined)
-              && (source.raw_sha256 !== item.raw_sha256 || source.source !== item.source)))) {
+        const matches = item && typeof item.raw_sha256 === "string" && /^[a-f0-9]{64}$/.test(item.raw_sha256)
+          && source.raw_sha256 === item.raw_sha256
+          && (item.kind === "cn_ownership_change"
+            ? source.kind === item.kind && source.announcementId === item.announcementId
+            : item.kind === "hk_form3a"
+              ? source.kind === item.kind && source.serial_number === item.serial_number
+              : source.kind === undefined && source.accession_number === item.accession_number && source.source === item.source);
+        if (!matches) {
           this.publish({ items: this.state.items, message: "申报原件与列表不一致，请刷新页面后重试。" });
           return;
         }
@@ -59,9 +63,11 @@ export class GovernanceRequest {
         const result = await governanceList(symbol, signal);
         if (request === this.sequence) this.publish({ items: result.items, message: "" });
       }
-    } catch {
+    } catch (error) {
       if (request === this.sequence) {
-        this.publish({ ...this.state, message: id ? "暂时无法读取申报详情，请重试。" : "暂时无法读取治理证据。" });
+        const unavailable = error instanceof ApiError && error.code === "unsupported_local_platform";
+        this.publish({ ...this.state, message: unavailable ? "当前系统不支持安全的离线原件读取；请使用支持目录句柄的 macOS 或 Linux 环境。"
+          : id ? "暂时无法读取申报详情，请重试。" : "暂时无法读取治理证据。" });
       }
     }
   }
@@ -97,7 +103,7 @@ function FilingReport({ symbol, item, source }: { symbol: string; item: SecGover
     }
   }
   if (item.transaction_shares !== undefined) {
-    filing.push(["取得股数", item.transaction_shares.toLocaleString("zh-CN") + " 股"]);
+    filing.push(["交易股数", item.transaction_shares.toLocaleString("zh-CN") + " 股"]);
   }
   if (source.metadata_source) {
     filing.push(["原件来源", source.metadata_source], ["原件 SHA-256", source.raw_sha256]);
@@ -152,8 +158,8 @@ function CnOwnershipReport({ item, source }: { item: CnOwnershipItem; source: Cn
     ["交易方式", item.change_method],
     ["变动期间", item.change_period.start + " 至 " + item.change_period.end],
     ["变动股数", item.change_shares.toLocaleString("zh-CN") + " 股"],
-    ["减持均价", "未披露（" + item.average_price + "）"],
-    ["单笔交易日期与股数", "未披露（" + item.per_trade_details + "）"],
+    ["减持均价", "未核实（" + item.average_price + "）"],
+    ["单笔交易日期与股数", "未核实（" + item.per_trade_details + "）"],
   ];
   return <section className="rounded-md border bg-background" aria-label="A 股减持结果公告摘要">
     <header className="rounded-t-md border-b bg-muted/40 px-4 py-3">

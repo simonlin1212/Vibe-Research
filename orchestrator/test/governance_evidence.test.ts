@@ -172,6 +172,9 @@ test("governance HTTP returns the controlled SEC attribution for a local fixture
   const found = await request("/view/governance_evidence?symbol=MSFT");
   assert.equal(found.status, 200);
   assert.equal(found.body.status, "ok");
+  const detail = await request("/view/governance_evidence?symbol=MSFT&evidence_id=" + found.body.items[0].evidence_id);
+  assert.match(found.body.items[0].raw_sha256, /^[a-f0-9]{64}$/);
+  assert.equal(found.body.items[0].raw_sha256, detail.body.raw_sha256);
   assert.equal(found.body.items[0].metadata_source,
     "SEC EDGAR Filing Detail 提供申报号和申报日期。表单类型、姓名及角色字段来自 SEC EDGAR 原始 XML。");
 });
@@ -565,4 +568,15 @@ test("NVDA paired views reject correctly rehashed non-transaction evidence with 
   recalculateFixtureId(envelope, role);
   const request = await listenWithEnvelope(t, ctx, envelope);
   await assertFilingEnvelopeRejected(request, "NVDA", [role.id, "ev-a26458153859"]);
+});
+
+
+test("Windows capability is explicit before invoking the reader", async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const ctx = { ...setup(t), python: "must-not-execute" };
+    await assert.rejects(governanceEvidence(ctx, { symbol: "MSFT" }, new AbortController().signal),
+      { code: "unsupported_local_platform" });
+  } finally { Object.defineProperty(process, "platform", descriptor); }
 });

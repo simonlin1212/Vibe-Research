@@ -15,7 +15,7 @@ from pypdf.errors import PdfReadError
 from common import LocalInputError
 
 from ._http import DataNotAvailable, record_raw
-from ._local_sample import directory, read_regular, unique_keys
+from ._local_sample import directory, read_regular, require_supported_platform, unique_keys
 from .mappers import ev
 
 
@@ -113,6 +113,7 @@ def _ownership_result(raw: bytes, code: str, disclosed: str) -> dict:
 
 
 def read_sample(code: str) -> dict:
+    require_supported_platform()
     root = Path(os.environ.get("VRA_DATA_ROOT") or Path(__file__).resolve().parents[5] / ".local")
     try:
         with directory(root) as root_fd, directory("inputs", root_fd) as inputs_fd:

@@ -6,9 +6,19 @@ import os
 from pathlib import Path
 import stat
 
+from common import LocalInputError
+
+
+def require_supported_platform() -> None:
+    flags = ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK")
+    if (not all(hasattr(os, flag) for flag in flags)
+            or os.open not in getattr(os, "supports_dir_fd", ())):
+        raise LocalInputError("UNSUPPORTED_LOCAL_PLATFORM")
+
 
 @contextmanager
 def directory(path: Path | str, parent_fd: int | None = None) -> Iterator[int]:
+    require_supported_platform()
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     try:
         yield fd
@@ -17,6 +27,7 @@ def directory(path: Path | str, parent_fd: int | None = None) -> Iterator[int]:
 
 
 def read_regular(parent_fd: int, name: str, limit: int) -> bytes:
+    require_supported_platform()
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(name, flags, dir_fd=parent_fd)
     with os.fdopen(fd, "rb") as stream:

@@ -965,7 +965,7 @@ export interface SecGovernanceItem {
   metadata_source: string;
   xpath: string;
   source?: "sec" | "gve_v5_ro";
-  raw_sha256?: string;
+  raw_sha256: string;
   transaction_shares?: number;
   pairing_evidence?: { sec_index_url: string; date_of_original_submission: string };
 }
@@ -985,6 +985,7 @@ export interface SecGovernanceSource {
 
 export interface CnOwnershipItem {
   kind: "cn_ownership_change";
+  raw_sha256: string;
   evidence_id: string;
   stockCode: string;
   secName: string;
@@ -1013,6 +1014,7 @@ export interface CnOwnershipSource {
 
 export interface HkForm3aItem {
   kind: "hk_form3a";
+  raw_sha256: string;
   evidence_id: string;
   stock_code: string;
   serial_number: string;

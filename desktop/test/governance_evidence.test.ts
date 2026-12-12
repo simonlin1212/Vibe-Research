@@ -32,19 +32,19 @@ function documentForReact() {
 }
 const item = { evidence_id: "ev-000000000001", accession_number: "0002152188-26-000007",
   filing_date: "2026-10-13", form_type: "4/A", reporting_owner_name: "Parker Nicholas P.", reporting_owner_cik: "0002152188",
-  role_director: false, amends_accession_number: "UNKNOWN" };
+  raw_sha256: "a".repeat(64), role_director: false, amends_accession_number: "UNKNOWN" };
 const list = { status: "partial", items: [item], missing: ["amends_accession_number"] };
 const detail = { accession_number: item.accession_number, xpath: "/ownershipDocument/reportingOwner[1]",
-  reporting_owner_name: item.reporting_owner_name,
+  reporting_owner_name: item.reporting_owner_name, raw_sha256: item.raw_sha256,
   node_text: "<reportingOwner><reportingOwnerRelationship><isDirector>0</isDirector><isOfficer>1</isOfficer>" +
     "<isTenPercentOwner>0</isTenPercentOwner><isOther>0</isOther><officerTitle>EVP, Worldwide Field Ops</officerTitle>" +
     "</reportingOwnerRelationship></reportingOwner>" };
 const msftItem = { evidence_id: "ev-000000000002", accession_number: "0000789019-26-000157",
   filing_date: "2026-09-01", form_type: "4", reporting_owner_name: "Nadella Satya", reporting_owner_cik: "0001513142",
-  role_director: true };
+  raw_sha256: "b".repeat(64), role_director: true };
 const msftList = { status: "ok", items: [msftItem], missing: [] };
 const msftDetail = { accession_number: msftItem.accession_number, xpath: "/ownershipDocument/reportingOwner[1]",
-  reporting_owner_name: msftItem.reporting_owner_name,
+  reporting_owner_name: msftItem.reporting_owner_name, raw_sha256: msftItem.raw_sha256,
   node_text: "<reportingOwner><reportingOwnerRelationship><isDirector>1</isDirector><isOfficer>1</isOfficer>" +
     "<officerTitle>Chief Executive Officer</officerTitle></reportingOwnerRelationship></reportingOwner>" };
 
@@ -190,6 +190,7 @@ test("NVDA → MSFT → AAPL ignores late detail and list responses even when fe
 test("A-share announcement displays verified PDF details and clears the old record on symbol change", async () => {
   const item = {
     kind: "cn_ownership_change",
+    raw_sha256: "1faea43560fac2d78fc967750a7451b185456899e03572c5dc0c52b72b243a5c",
     evidence_id: "ev-000000000003",
     stockCode: "688041",
     secName: "海光信息",
@@ -210,7 +211,7 @@ test("A-share announcement displays verified PDF details and clears the old reco
     if (!url.searchParams.has("evidence_id")) return { status: "partial", items: [item], missing: ["average_price", "per_trade_details"] };
     assert.equal(url.searchParams.get("evidence_id"), item.evidence_id);
     return { kind: item.kind, announcementId: item.announcementId, page: 2,
-      section: "二、减持计划的实施结果", source_excerpt: "减持数量    11,620,000股",
+      section: "二、减持计划的实施结果", source_excerpt: "减持数量    11,620,000股；减持均价 233.00元/股；2026-04-08 交易 100股",
       official_disclosure_url: "https://www.cninfo.com.cn/new/disclosure/detail?announcementId=1225124326",
       raw_sha256: "1faea43560fac2d78fc967750a7451b185456899e03572c5dc0c52b72b243a5c" };
   }, async h => {
@@ -224,8 +225,8 @@ test("A-share announcement displays verified PDF details and clears the old reco
     assert.equal(h.field("交易方式"), "大宗交易");
     assert.equal(h.field("变动期间"), "2026-04-08 至 2026-04-17");
     assert.equal(h.field("变动股数"), "11,620,000 股");
-    assert.match(h.field("减持均价") ?? "", /未披露/);
-    assert.match(h.field("单笔交易日期与股数") ?? "", /未披露/);
+    assert.match(h.field("减持均价") ?? "", /未核实（UNKNOWN）/);
+    assert.match(h.field("单笔交易日期与股数") ?? "", /未核实（UNKNOWN）/);
     assert.match(h.text(), /原文已核验.*第 2 页.*二、减持计划的实施结果/s);
     assert.match(h.text(), /减持数量\s+11,620,000股/);
     await h.show("688256");
@@ -236,6 +237,7 @@ test("A-share announcement displays verified PDF details and clears the old reco
 test("HK Form 3A shows reported values and clears the verified details when switching to Tencent", async () => {
   const item = {
     kind: "hk_form3a",
+    raw_sha256: "f3dc8f513be049e9ae1ad50d30aa05ed261a13348f27ca44cb6ce9e2b58faff2",
     evidence_id: "ev-000000000004",
     form_type: "3A",
     stock_code: "01691",
@@ -315,13 +317,13 @@ test("NVDA distinguishes the original and amended filing and expands their own X
     assert.match(h.text(), /修订.*Form 4\/A.*2026-10-13.*160,418 股/);
     await h.click("查看申报详情", 0);
     assert.equal(h.field("申报号"), original.accession_number);
-    assert.equal(h.field("取得股数"), "172,507 股");
+    assert.equal(h.field("交易股数"), "172,507 股");
     assert.equal(h.field("原件来源"), "SEC EDGAR");
     assert.match(h.text(), /1{64}/);
     assert.match(h.text(), /<value>172507<\/value>/);
     await h.click("查看申报详情", 1);
     assert.equal(h.field("申报号"), revision.accession_number);
-    assert.equal(h.field("取得股数"), "160,418 股");
+    assert.equal(h.field("交易股数"), "160,418 股");
     assert.equal(h.field("原件来源"), "GVE v5");
     assert.match(h.text(), /2{64}/);
     assert.match(h.text(), /<value>160418<\/value>/);
@@ -357,3 +359,46 @@ for (const changed of ["accession_number", "source", "raw_sha256"] as const) {
     });
   });
 }
+
+for (const kind of [undefined, "cn_ownership_change", "hk_form3a"] as const) {
+  for (const changed of ["hash", "identity", "kind", "missing_hash"] as const) {
+    test(`detail binding rejects ${String(kind)} ${changed}`, async () => {
+      await withRenderer(async renderer => {
+        const { GovernanceRequest } = await renderer.load("/src/verticals/finance/components/GovernanceEvidenceCard.tsx");
+        const record = { kind, evidence_id: "ev-000000000001", raw_sha256: "a".repeat(64),
+          accession_number: "0000000001-26-000001", announcementId: "fixture", serial_number: "DA20240131E00499" };
+        const source = { ...record };
+        if (changed === "hash") source.raw_sha256 = "b".repeat(64);
+        if (changed === "missing_hash") Reflect.deleteProperty(source, "raw_sha256");
+        if (changed === "kind") source.kind = kind === undefined ? "cn_ownership_change" : undefined;
+        if (changed === "identity") {
+          source.accession_number = "0000000001-26-000002";
+          source.announcementId = "other";
+          source.serial_number = "DA20240131E00498";
+        }
+        const previous = globalThis.fetch;
+        globalThis.fetch = async url => Response.json(new URL(String(url), "http://localhost").searchParams.has("evidence_id")
+          ? source : { items: [record], status: "ok", missing: [] });
+        try {
+          const request = new GovernanceRequest();
+          await request.load("MSFT");
+          await request.load("MSFT", record.evidence_id);
+          assert.equal(request.state.detail, undefined);
+          assert.match(request.state.message, /原件与列表不一致/);
+        } finally { globalThis.fetch = previous; }
+      });
+    });
+  }
+}
+
+test("unsupported local platform gets an actionable card status", async () => {
+  await withRenderer(async renderer => {
+    const { GovernanceRequest } = await renderer.load("/src/verticals/finance/components/GovernanceEvidenceCard.tsx");
+    const previous = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({error: "unsupported_local_platform", message: "local platform unavailable"}, {status: 400});
+    try {
+      const request = new GovernanceRequest(); await request.load("MSFT");
+      assert.match(request.state.message, /当前系统不支持.*离线原件读取/);
+    } finally { globalThis.fetch = previous; }
+  });
+});

@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from common import LocalInputError
 from ._http import DataNotAvailable, current_capture, record_raw
-from ._local_sample import directory as _directory, read_regular as _read_regular, unique_keys as _unique_keys
+from ._local_sample import directory as _directory, read_regular as _read_regular, require_supported_platform, unique_keys as _unique_keys
 from .mappers import ev
 
 MANIFEST = "sec-ownership-samples.json"
@@ -214,6 +214,7 @@ def _record_filing(row: dict, raw: bytes) -> dict:
 
 def read_sample(code: str, out_dir: str | None = None) -> dict:
     # Input belongs to the product data root; out_dir controls only capture output.
+    require_supported_platform()
     try:
         root = Path(os.environ.get("VRA_DATA_ROOT") or Path(__file__).resolve().parents[5] / ".local")
         with _directory(root) as root_fd, _directory("inputs", root_fd) as inputs_fd:
@@ -348,7 +349,7 @@ def map_sample(row: dict, ctx: dict) -> dict:
     filings = row["filings"]
     bindings = row["bindings"]
     forms = {filing["form"] for filing in filings}
-    can_pair = not requires_pair or (len(filings) == 2 and forms == {"4", "4/A"})
+    can_pair = requires_pair and len(filings) == 2 and forms == {"4", "4/A"}
     evidence = []
     extra_filings = []
     used_sources: dict[str, None] = {}
