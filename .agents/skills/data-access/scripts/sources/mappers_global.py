@@ -384,9 +384,17 @@ def sec_filings_map(result: dict, ctx: dict) -> dict:
     if not fl:
         return empty("无申报记录(form_type 过滤后为空?)")
     evs = [ev(ctx, "company_name", str(result.get("company_name")), "text", today_str(), currency="n/a", note=f"CIK {result.get('cik')}")]
+    forms = []
     for f in fl:
-        evs.append(ev(ctx, "sec_filing", f"{f['form']} {f.get('description') or ''}".strip(), "text", f["date"], currency="n/a", as_of=f["date"], record_key=f["accession_number"], note=f"url={f.get('url')}"))
-    return out(evs, extra={"count": len(fl), "cik": result.get("cik")})
+        form = f.get("form")
+        day, accession = f["date"], f["accession_number"]
+        summary = f"{form or ''} {f.get('description') or ''}".strip()
+        evs.append(ev(ctx, "sec_filing", summary, "text", day, as_of=day, record_key=accession, note=f"url={f.get('url')}"))
+        # SEC submissions filings.recent.form is the type; the existing sec_filing summary includes primaryDocDescription.
+        if isinstance(form, str) and form.strip():
+            forms.append(ev(ctx, "form", form, "text", day, as_of=day, record_key=accession))
+    return out(evs + forms, extra={"count": len(fl), "cik": result.get("cik")},
+               missing=["form"] if len(forms) < len(fl) else [])
 
 
 _XBRL_UNIT = {"USD": "美元", "USD/shares": "美元/股", "shares": "股", "pure": "小数"}

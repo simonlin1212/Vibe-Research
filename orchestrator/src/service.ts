@@ -34,7 +34,7 @@ import { REGISTRY_REL, buildStagePlan, fetchArgv, loadRegistry, type EndpointDef
 import { productVersion } from "./version.ts";
 import { DEFAULT_CONSISTENCY, readSnapshot, snapshotKey, snapshotUsable, writeSnapshot, type Consistency } from "./snapshot.ts";
 import { currentPlugin } from "./plugin.ts";
-import { ReportLibraryError, addReport, listReports as listStoredReports, removeReport, reportCitationErrors, reportCitations, reportContextAsync, reportFile, reportRecallPlan, reportText, type ReportRecord } from "./report_library.ts";
+import { ReportLibraryError, addReport, listReports as listStoredReports, removeReport, chatReportCitationErrors, reportCitations, reportContextAsync, reportFile, reportRecallPlan, reportText, type ReportRecord } from "./report_library.ts";
 import { GuidedToolError, guidedToolTurn as guidedToolTurnCore, type GuidedToolReply } from "./guided_tool.ts";
 import { LocalAgentError, localSubscriptionEnv, probeClaude, probeCodeBuddy, probeCodex, saveCodeBuddyLocation, type LocalAgentStatus } from "./local_agent_runtime.ts";
 import { redact } from "./service_redact.ts";
@@ -312,8 +312,8 @@ export async function fetchEndpoint(
       if (ep.module === "legacy") throw new ServiceError("args_unsupported", `端点 ${ep.id} 是 legacy 脚本,不接受 args`);
       argv.push("--args", JSON.stringify(args));
     }
-    // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
-    const extra: Record<string, string> = {};
+    // 取数进程:最小环境 + 当前上下文的数据根 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
+    const extra: Record<string, string> = { VRA_DATA_ROOT: path.resolve(ctx.dataRoot) };
     const authValue = ep.auth_env ? authEnvValue(ep.auth_env, ctx.dataRoot) : undefined;
     if (ep.auth_env && authValue) extra[ep.auth_env] = authValue;
     if (process.env.VRA_ALLOW_INSECURE_TLS) extra.VRA_ALLOW_INSECURE_TLS = process.env.VRA_ALLOW_INSECURE_TLS;
@@ -1620,8 +1620,11 @@ export function assistantTools(ctx: ServiceContext, llm?: LlmOverride, proposals
           : String(def?.source ?? "").split("+").map((s) => s.trim()).filter(Boolean);
         // 标题括号里是说明,来源面板只要前面的名字
         const title = String(def?.title ?? "").split(/[(（]/)[0]!.trim();
+        const target = a.symbol ?? (typeof env.symbol === "string" ? env.symbol : undefined);
+        const links = def && a.symbol ? currentPlugin().fetchCitationLinks?.(def.id, a.symbol, env) : undefined;
         return {
-          label: title || a.endpoint, target: a.symbol ?? (typeof env.symbol === "string" ? env.symbol : undefined), sources,
+          label: title || a.endpoint, target, sources,
+          ...(links?.length ? { links } : {}),
           ...(typeof env.fetched_at === "string" ? { as_of: env.fetched_at } : {}),
           ...(Array.isArray(env.evidence) ? { count: env.evidence.length } : {}),
           ...(env.status === "partial" ? { partial: true } : {}), ...(obj(r).cached === true ? { cached: true } : {}),
@@ -1753,7 +1756,7 @@ export async function chatSend(
       // 直连是一次性问答:出处只有本轮的资料和消息(页面上下文就在消息里)
       const numbers = gateNumbers(redLine.reply, [contextText ?? "", message]);
       const gated = { reply: numbers.reply, redacted: redLine.redacted };
-      const citationErrors = reportCitationErrors(gated.reply, reports?.hits ?? []);
+      const citationErrors = chatReportCitationErrors(gated.reply, reports?.hits ?? []);
       if (citationErrors.length) {
         throw new ServiceError("report_citation_invalid", citationErrors.join("；"));
       }

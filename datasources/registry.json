@@ -2561,6 +2561,66 @@
       "sample": "AAPL"
     },
     {
+      "id": "cninfo_cn_ownership_offline",
+      "title": "巨潮 A 股减持结果公告与原文 PDF",
+      "layer": "7 公告",
+      "notes": "按本地授权清单核验原文 PDF 并读取第 2 页减持结果表。未登记的证券无离线样本。",
+      "market": [
+        "CN"
+      ],
+      "source": "cninfo",
+      "compliance": "offline",
+      "module": "cninfo_ownership",
+      "function": "read_sample",
+      "mapper_module": "cninfo_ownership",
+      "mapper": "map_sample",
+      "symbol_kind": "cn6",
+      "symbol_param": "code",
+      "stages": {},
+      "enabled": true,
+      "libs": [
+        "pypdf"
+      ]
+    },
+    {
+      "id": "hkex_hk_form3a_offline",
+      "title": "港交所港股 Form 3A 权益披露与原文",
+      "layer": "7 公告",
+      "notes": "按本地授权清单核验 HTML 原件并读取 Form 3A 场内直接购入申报。未登记的证券无离线样本。",
+      "market": [
+        "HK"
+      ],
+      "source": "hkex",
+      "compliance": "offline",
+      "module": "hkex_form3a",
+      "function": "read_sample",
+      "mapper_module": "hkex_form3a",
+      "mapper": "map_sample",
+      "symbol_kind": "hk",
+      "symbol_param": "code",
+      "stages": {},
+      "enabled": true
+    },
+    {
+      "id": "gve_us_form4a_offline",
+      "title": "申报人角色与原始 XML",
+      "layer": "G7 SEC",
+      "notes": "按本地授权样本清单读取 Form 4 / 4/A 原始 XML，来源随样本记录。XML documentType 对应 SEC submissions 的 filings.recent.form。",
+      "market": [
+        "US"
+      ],
+      "source": "gve_v5_ro",
+      "compliance": "offline",
+      "module": "gve_form4a",
+      "function": "read_sample",
+      "pass_out_dir": true,
+      "mapper_module": "gve_form4a",
+      "mapper": "map_sample",
+      "symbol_kind": "us",
+      "stages": {},
+      "enabled": true
+    },
+    {
       "id": "rss_news",
       "title": "RSS 新闻雷达(106 个 tier-1 策展源 × 12 行业,红线关键词标记)",
       "layer": "5 新闻",

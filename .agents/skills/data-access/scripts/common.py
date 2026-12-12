@@ -314,10 +314,16 @@ def lib_versions(*names: str) -> dict:
 
 
 def finish(result: dict, out_dir: Optional[str] = None) -> None:
-    """按 status 设退出码并输出 JSON;若给 out_dir,同时落盘到 <out_dir>/fetch/<script>.json。"""
-    status = result.get("status", "failed")
+    """按最终 status 输出 JSON 和退出码。给出 out_dir 时先尝试落盘。"""
     if out_dir:
-        atomic_write_json(os.path.join(out_dir, "fetch", f"{result['script']}.json"), result)
+        try:
+            atomic_write_json(os.path.join(out_dir, "fetch", f"{result['script']}.json"), result)
+        except OSError:
+            result["status"] = "failed"
+            result["evidence"] = []
+            result.setdefault("errors", [])
+            record_error(result, "output", result["script"], ValueError("ENVELOPE_WRITE_FAILED"))
+    status = result.get("status", "failed")
     force_utf8_stdio()
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     sys.exit({"ok": 0, "partial": 2}.get(status, 3))
@@ -363,6 +369,10 @@ def redact_text(text: str) -> str:
     out = _HOME_USER_RE.sub(r"\1[USER]", out)
     out = _WINDOWS_HOME_USER_RE.sub(r"\1[USER]", out)
     return _PRIVATE_IP_RE.sub("[PRIVATE_IP]", out)
+
+
+class LocalInputError(ValueError):
+    """Expected local input rejection with a fixed public diagnostic code."""
 
 
 def record_error(result: dict, source: str, endpoint: str, err: Exception) -> None:

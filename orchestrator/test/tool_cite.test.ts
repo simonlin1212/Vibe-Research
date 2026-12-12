@@ -72,3 +72,42 @@ test("对话工具的来源:取数写端点名、实际来源、取数时间和�
   assert.deepEqual(cite("read_ledger", {}), { label: "你的台账" });
   for (const n of ["list_endpoints", "list_runs", "research_status", "list_tools", "start_research"]) assert.equal(by(n).cite, undefined, n);
 });
+
+test("巨潮离线治理回执只链接与当前标的及证据匹配的公告", () => {
+  const tool = assistantTools(serviceContext({ repoRoot: repo })).find((t) => t.name === "fetch_endpoint")!;
+  const url = "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=688041&announcementId=1225124326&orgId=9900048365&announcementTime=2026-04-20";
+  const extra = { official_disclosure_url: url, announcementId: "1225124326", issuer_announcement_number: "2026-014", page: 2 };
+  const evidence = [{ record_key: "1225124326", market: "SH" }];
+  const cite = (envelope: Record<string, unknown>, endpoint = "cninfo_cn_ownership_offline", symbol = "688041") =>
+    cleanCite(tool.cite!(tool.schema.parse({ endpoint, symbol }) as never, { envelope }));
+  const truth = { status: "partial", symbol: "688041", market: "SH", evidence, extra };
+  assert.deepEqual(cite(truth)?.links, [{ title: "公告 2026-014 · 原文第 2 页", url }]);
+  assert.deepEqual(cite({ ...truth, extra: { ...extra, page: undefined } })?.links, [{ title: "公告 2026-014", url }]);
+  for (const invalid of [
+    url.replace("1225124326", "1225124327"),
+    url.replace("688041", "688256"),
+    url.replace("https://", "http://"),
+    url.replace("https://", "https://user:secret@"),
+    url.replace("www.cninfo.com.cn", "other.example"),
+    url.replace("/new/disclosure/detail", "/other"),
+    url + "&stockCode=688256",
+    url + "&announcementId=1225124327",
+  ]) {
+    assert.equal(cite({ ...truth, extra: { ...extra, official_disclosure_url: invalid } })?.links, undefined, invalid);
+  }
+  assert.equal(cite({ ...truth, evidence: [...evidence, { record_key: "1225124327" }] })?.links, undefined);
+  assert.equal(cite({ ...truth, evidence: [] })?.links, undefined);
+  assert.equal(cite({ ...truth, status: "failed" })?.links, undefined);
+  assert.equal(cite(truth, "fetch_announcements")?.links, undefined);
+  const endpoint = "cninfo_cn_ownership_offline";
+  for (const symbol of ["688041", "688041.SH", "688041.sh", " 688041.sh "]) {
+    assert.deepEqual(cite(truth, endpoint, symbol)?.links, [{ title: "公告 2026-014 · 原文第 2 页", url }], symbol);
+  }
+  for (const symbol of ["688041.SZ", "688041.BJ", "688256", "688256.SH", "688041.HK", "688041.US"]) {
+    assert.equal(cite(truth, endpoint, symbol)?.links, undefined, symbol);
+  }
+  for (const market of [undefined, "SZ"]) {
+    assert.equal(cite({ ...truth, market }, endpoint, "688041.SH")?.links, undefined);
+    assert.equal(cite({ ...truth, evidence: [...evidence, { ...evidence[0], market }] }, endpoint, "688041.SH")?.links, undefined);
+  }
+});

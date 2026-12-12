@@ -564,6 +564,14 @@ export function reportCitations(text: string): { id: string; page: number | null
   return out;
 }
 
+/** 对话另外拒绝长得像资料引用、却无法映射到资料库 ID 的标记。 */
+export function chatReportCitationErrors(text: string, sources: readonly ReportSourceRef[]): string[] {
+  for (const match of text.matchAll(/\[资料:([^\s\[\]]+) p\.(?:\d+|-)\]/g)) {
+    if (!/^[0-9a-f]{32}$/.test(match[1]!)) return ["本轮回答含格式无效的资料引用"];
+  }
+  return reportCitationErrors(text, sources);
+}
+
 /**
  * 资料片段进入模型后，最终可见文本必须至少保留一个本轮真实命中的引用；
  * 引用的 id / 页码也必须与服务端提供的片段一致，不能由模型自行编造。

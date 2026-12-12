@@ -881,3 +881,22 @@ test("🔴 模型输出被截断(finish_reason=length):这一轮报错,半截回
   const at = svc.indexOf('if (raw.finishReason === "length") throw new ServiceError("reply_truncated", REPLY_TRUNCATED);');
   assert.ok(at > 0 && at < svc.indexOf("applyGate(String(raw.message.content", at), "截断检查在合规门之前");
 });
+
+test("Agent 对话拒绝把公告编号当资料 ID，包括合法引用混排", async (t) => {
+  resetChatSessions();
+  const root = tmp();
+  t.after(() => { resetChatSessions(); fs.rmSync(root, { recursive: true, force: true }); });
+  const id = "a".repeat(32);
+  const req = { message: "核对原文", llm: CLAUDE };
+  const base = { repoRoot: REPO, dataRoot: root };
+  for (const reply of ["公告 [资料:1225124326 p.2]", "公告 [资料:2026-014 p.-]"]) {
+    await assert.rejects(
+      () => chatSend({ ...base, localAgentRunner: fakeLocal(reply) }, req),
+      (error: unknown) => error instanceof ChatError && error.code === "report_citation_invalid",
+    );
+  }
+  await assert.rejects(() => chatSend({
+    ...base, reportSources: [{ id, name: "研究.pdf", page: 3 }],
+    localAgentRunner: fakeLocal(`原文 [资料:${id} p.3]；另见 [资料:1225124326 p.2]`),
+  }, req), (error: unknown) => error instanceof ChatError && error.code === "report_citation_invalid");
+});

@@ -12,6 +12,7 @@ import { backend, ApiError, type RunListItem, type ResearchStatus } from "@/lib/
 import { api, type Quote } from "@/lib/api";
 import { addWatch as addToWatch, loadWatch } from "@/lib/watchlist";
 import { ResearchReport } from "../components/ResearchReport";
+import { GovernanceEvidenceCard } from "../components/GovernanceEvidenceCard";
 import { KlineCard } from "../components/KlineCard";
 import { EarningsBriefCard } from "../components/EarningsBriefCard";
 import { EventStudyCard, type EventStudyData } from "../components/EventStudyCard";
@@ -455,6 +456,7 @@ export function Research() {
       <div hidden={tab !== "overview"}>
         {chartSymbol ? <>
           <KlineCard symbol={chartSymbol} />
+          <GovernanceEvidenceCard symbol={chartSymbol} />
           {/* 财报前瞻与复盘(#18):下一份财报日、预期与预告,过去几次财报后的当天涨跌;数字全由 calc 算 */}
           <EarningsBriefCard symbol={chartSymbol} onData={setEarn} />
           {/* 事件回看：A 股看业绩预告和重要股东增减持，港股、美股看业绩公布 */}

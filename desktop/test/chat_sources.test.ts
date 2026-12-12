@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { shortTime, sourcesMarkdown, type ToolReceipt } from "../src/verticals/finance/lib/chatSources.ts";
+import { textOf, withRenderer } from "./helpers/render.ts";
 
 const r = (name: string, ok: boolean, cite?: ToolReceipt["cite"]): ToolReceipt => ({ name, ok, duration_ms: 1, ...(cite ? { cite } : {}) });
 
@@ -51,4 +52,31 @@ test("对话入口用来源清单替换了原来的工具流水", () => {
   const src = readFileSync(new URL("../src/verticals/finance/components/ui/FinanceAiDock.tsx", import.meta.url), "utf8");
   assert.match(src, /sourcesMarkdown\(r\)/);
   assert.doesNotMatch(src, /本轮工具记录/);
+});
+
+test("对话来源将已核验的公告编号与原文页码渲染为可点击链接", async () => {
+  const href = "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=688041&announcementId=1225124326";
+  const md = sourcesMarkdown({ tool_activity: [
+    r("fetch_endpoint", true, {
+      label: "巨潮 A 股减持结果公告与原文 PDF", target: "688041", sources: ["cninfo"], count: 8, partial: true,
+      links: [{ title: "公告 2026-014 · 原文第 2 页", url: href }],
+    }),
+  ] });
+  await withRenderer(async (render) => {
+    const { ReportAnswer } = await render.load("/src/verticals/finance/components/ReportAnswer.tsx");
+    const html = render.html(ReportAnswer, { content: md });
+    assert.ok(html.includes('href="https://www.cninfo.com.cn/new/disclosure/detail?stockCode=688041&amp;announcementId=1225124326"'));
+    assert.match(textOf(html), /本轮来源.*公告 2026-014 · 原文第 2 页/);
+  });
+});
+
+test("对话引用校验错误以可见提示呈现", async () => {
+  await withRenderer(async (render) => {
+    const { AiMessages } = await render.load("/src/core/ai/AiMessages.tsx");
+    const { ApiError, friendlyAgentError } = await render.load("/src/verticals/finance/lib/backend.ts");
+    const err = friendlyAgentError(new ApiError("本轮回答含格式无效的资料引用", 400, "report_citation_invalid"));
+    const html = render.html(AiMessages, { msgs: [], loading: false, err });
+    assert.match(html, /role="alert"/);
+    assert.match(textOf(html), /本轮回答含格式无效的资料引用/);
+  });
 });

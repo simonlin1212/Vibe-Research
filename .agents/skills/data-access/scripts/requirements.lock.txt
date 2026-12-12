@@ -20,3 +20,4 @@ tenacity==8.5.0
 py-mini-racer==0.6.0
 mini-racer==0.14.1
 jsonpath==0.82.2
+pypdf==6.21.4
