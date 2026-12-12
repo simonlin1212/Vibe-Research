@@ -28,7 +28,7 @@ import { LocalAgentError, runLocalAgent, type LocalAgentId, type RunLocalAgentOp
 import { loadProductConfig } from "./productConfig.ts";
 import { withOutputSchema } from "./providers.ts";
 import { gateNumbers } from "./number_gate.ts";
-import { reportCitationErrors, type ReportSourceRef } from "./report_library.ts";
+import { chatReportCitationErrors, type ReportSourceRef } from "./report_library.ts";
 import { RuntimeProviderError, resolveSelectedRuntime, type LlmOverride, type ResolvedApiProvider, type ResolvedRuntimeProvider } from "./runtime_provider.ts";
 
 export class ChatError extends Error {
@@ -472,7 +472,7 @@ export async function chatSend(
     ? gateNumbers(gated.reply, [systemPrompt, turnBody, ...history.map((x) => x.text), ...(turn.toolTexts ?? [])])
     : { reply: gated.reply, masked: 0 };
   const reply = numbers.reply;
-  const citationErrors = reportCitationErrors(reply, opts.reportSources ?? []);
+  const citationErrors = chatReportCitationErrors(reply, opts.reportSources ?? []);
   if (citationErrors.length) {
     throw new ChatError("report_citation_invalid", `Agent 没有保留可核验的资料引用：${citationErrors.join("；")}`);
   }

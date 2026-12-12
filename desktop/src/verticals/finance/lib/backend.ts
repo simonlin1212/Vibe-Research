@@ -964,6 +964,10 @@ export interface SecGovernanceItem {
   snapshot_version?: string;
   metadata_source: string;
   xpath: string;
+  source?: "sec" | "gve_v5_ro";
+  raw_sha256?: string;
+  transaction_shares?: number;
+  pairing_evidence?: { sec_index_url: string; date_of_original_submission: string };
 }
 
 export interface SecGovernanceSource {
@@ -973,6 +977,10 @@ export interface SecGovernanceSource {
   reporting_owner_name: string;
   node_text: string;
   raw_sha256: string;
+  source?: "sec" | "gve_v5_ro";
+  metadata_source?: string;
+  transaction_xpath?: string;
+  transaction_node_text?: string;
 }
 
 export interface CnOwnershipItem {

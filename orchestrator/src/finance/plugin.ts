@@ -10,6 +10,7 @@
  */
 import type { Plugin } from "../plugin.ts";
 import { FINANCE_GATE } from "./gate_rules.ts";
+import { governanceCitationLinks } from "./governance_citation.ts";
 import { FINANCE_ENUM_LABELS, FINANCE_FIELD_LABELS, FINANCE_LEDGER_KINDS } from "./ledger_kinds.ts";
 import { FINANCE_PAGE_CONTEXT, FINANCE_PAGE_QUERIES } from "./page_queries.ts";
 import { FINANCE_LEXICON } from "./lexicon.ts";
@@ -30,6 +31,7 @@ export type FinanceStage = (typeof FINANCE_STAGES)[number];
 
 export const FINANCE_PLUGIN: Plugin = {
   id: "finance",
+  fetchCitationLinks: governanceCitationLinks,
   stages: FINANCE_STAGES,
 
   /** 每阶段必需 / 可选的取数脚本(由编排器执行;fetch/<script>.json 必须存在且有账本记录) */

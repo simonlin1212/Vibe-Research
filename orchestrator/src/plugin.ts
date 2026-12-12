@@ -191,6 +191,9 @@ export interface Plugin {
    */
   /** 取数后的垂类后处理(可选)。Core 只负责在每个阶段调用一次,不知道它做什么 */
   readonly afterFetch?: (ctx: AfterFetchContext) => void;
+  /** 可选的回执原文链接，由垂类核对本次取数信封与目标是否一致。 */
+  readonly fetchCitationLinks?: (endpoint: string, symbol: string, envelope: Readonly<Record<string, unknown>>) =>
+    { title: string; url: string }[] | undefined;
   readonly stageValidators: Readonly<Record<string, (ctx: StageValidationContext) => string[]>>;
   readonly reportStage: string;
   /**
@@ -901,7 +904,7 @@ const UNSAFE_KEYS = ["__proto__", "constructor", "prototype"];
  */
 const NON_SCHEMA_SLOTS = [
   "quoteDecision", "baselinePeriod", "marketRegion", "buildStagePrompt", "buildRewritePrompt",
-  "lexicon", "afterFetch", "beforeFetch", "transformFetch", "afterRun", "doctorChecks", "seriesFor",
+  "lexicon", "afterFetch", "fetchCitationLinks", "beforeFetch", "transformFetch", "afterRun", "doctorChecks", "seriesFor",
   "gate", "pageContext", "reportRecall", "mcpGuide", "runNameSources", "savedCredentials",
 ] as const;
 
@@ -1328,6 +1331,8 @@ function register(plugin: Plugin): void {
   // 可选函数插槽:同样**只读一次**,且不进 ajv 投影(那里 additionalProperties:false,函数过不去)
   const afterFetch = plugin.afterFetch;
   if (afterFetch !== undefined && typeof afterFetch !== "function") throw new Error("Plugin.afterFetch 必须是函数或不提供");
+  const fetchCitationLinks = plugin.fetchCitationLinks;
+  if (fetchCitationLinks !== undefined && typeof fetchCitationLinks !== "function") throw new Error("Plugin.fetchCitationLinks 必须是函数或不提供");
   const baselinePeriod = plugin.baselinePeriod;
   const lexicon = plugin.lexicon;
   const rawFidelityExcludedSections = plugin.fidelityExcludedSections;
@@ -1543,6 +1548,7 @@ function register(plugin: Plugin): void {
     stageSchemas: d.stageSchemas,
     stageValidators: d.stageValidators,
     afterFetch,
+    ...(fetchCitationLinks === undefined ? {} : { fetchCitationLinks }),
     reportStage: d.reportStage,
     topicsSourceStage: d.topicsSourceStage,
     roles: Object.freeze([...d.roles]),

@@ -34,7 +34,7 @@ import { REGISTRY_REL, buildStagePlan, fetchArgv, loadRegistry, type EndpointDef
 import { productVersion } from "./version.ts";
 import { DEFAULT_CONSISTENCY, readSnapshot, snapshotKey, snapshotUsable, writeSnapshot, type Consistency } from "./snapshot.ts";
 import { currentPlugin } from "./plugin.ts";
-import { ReportLibraryError, addReport, listReports as listStoredReports, removeReport, reportCitationErrors, reportCitations, reportContextAsync, reportFile, reportRecallPlan, reportText, type ReportRecord } from "./report_library.ts";
+import { ReportLibraryError, addReport, listReports as listStoredReports, removeReport, chatReportCitationErrors, reportCitations, reportContextAsync, reportFile, reportRecallPlan, reportText, type ReportRecord } from "./report_library.ts";
 import { GuidedToolError, guidedToolTurn as guidedToolTurnCore, type GuidedToolReply } from "./guided_tool.ts";
 import { LocalAgentError, localSubscriptionEnv, probeClaude, probeCodeBuddy, probeCodex, saveCodeBuddyLocation, type LocalAgentStatus } from "./local_agent_runtime.ts";
 import { redact } from "./service_redact.ts";
@@ -1620,8 +1620,11 @@ export function assistantTools(ctx: ServiceContext, llm?: LlmOverride, proposals
           : String(def?.source ?? "").split("+").map((s) => s.trim()).filter(Boolean);
         // 标题括号里是说明,来源面板只要前面的名字
         const title = String(def?.title ?? "").split(/[(（]/)[0]!.trim();
+        const target = a.symbol ?? (typeof env.symbol === "string" ? env.symbol : undefined);
+        const links = def && a.symbol ? currentPlugin().fetchCitationLinks?.(def.id, a.symbol, env) : undefined;
         return {
-          label: title || a.endpoint, target: a.symbol ?? (typeof env.symbol === "string" ? env.symbol : undefined), sources,
+          label: title || a.endpoint, target, sources,
+          ...(links?.length ? { links } : {}),
           ...(typeof env.fetched_at === "string" ? { as_of: env.fetched_at } : {}),
           ...(Array.isArray(env.evidence) ? { count: env.evidence.length } : {}),
           ...(env.status === "partial" ? { partial: true } : {}), ...(obj(r).cached === true ? { cached: true } : {}),
@@ -1753,7 +1756,7 @@ export async function chatSend(
       // 直连是一次性问答:出处只有本轮的资料和消息(页面上下文就在消息里)
       const numbers = gateNumbers(redLine.reply, [contextText ?? "", message]);
       const gated = { reply: numbers.reply, redacted: redLine.redacted };
-      const citationErrors = reportCitationErrors(gated.reply, reports?.hits ?? []);
+      const citationErrors = chatReportCitationErrors(gated.reply, reports?.hits ?? []);
       if (citationErrors.length) {
         throw new ServiceError("report_citation_invalid", citationErrors.join("；"));
       }

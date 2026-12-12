@@ -149,7 +149,7 @@ def main() -> None:
         res["extra"].update(mapped.get("extra", {}))
         res["missing"].extend(mapped.get("missing", []))
         res["primary_source"] = ctx["source"]
-        res["used_sources"].append(ctx["source"])
+        res["used_sources"].extend(mapped.get("used_sources", [ctx["source"]]))
         status = mapped.get("status")
         if status is None:
             status = "ok" if res["evidence"] and not res["missing"] else ("partial" if res["evidence"] else "failed")

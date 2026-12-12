@@ -51,7 +51,7 @@ const msftDetail = { accession_number: msftItem.accession_number, xpath: "/owner
 type Harness = {
   show: (symbol: string) => Promise<void>;
   text: () => string;
-  click: (label?: string) => Promise<void>;
+  click: (label?: string, index?: number) => Promise<void>;
   field: (name: string) => string | undefined;
   xmlDisclosure: () => { open: boolean; label: string; xml: string; codeBlocks: number } | null;
 };
@@ -71,7 +71,7 @@ async function exercise(reply: (url: URL, signal: AbortSignal) => unknown, check
     try {
       await check({ show: async symbol => { await act(() => root.render(createElement(GovernanceEvidenceCard, { symbol }))); },
         text: () => dom.container.textContent,
-        click: async (label = "查看申报详情") => { const button = dom.container.getElementsByTagName("button").item(0);
+        click: async (label = "查看申报详情", index = 0) => { const button = dom.container.getElementsByTagName("button").item(index);
           assert.equal(button?.textContent, label); await act(() => dom.click(button)); },
         field: name => {
           const terms = Array.from(dom.container.getElementsByTagName("dt") as ArrayLike<HTMLElement>);
@@ -291,3 +291,69 @@ test("HK Form 3A shows reported values and clears the verified details when swit
     assert.equal(h.text(), "");
   });
 });
+
+test("NVDA distinguishes the original and amended filing and expands their own XML", async () => {
+  const original = { ...item, evidence_id: "ev-000000000005", accession_number: "0002152188-26-000005",
+    filing_date: "2026-09-11", form_type: "4", amends_accession_number: undefined,
+    transaction_shares: 172507, source: "sec", metadata_source: "SEC EDGAR", raw_sha256: "1".repeat(64) };
+  const revision = { ...item, transaction_shares: 160418, amends_accession_number: original.accession_number,
+    source: "gve_v5_ro", metadata_source: "GVE v5", raw_sha256: "2".repeat(64) };
+  const compared = [original, revision];
+  const requested: string[] = [];
+  await exercise(url => {
+    const id = url.searchParams.get("evidence_id");
+    if (!id) return { status: "ok", items: compared, missing: [] };
+    requested.push(id);
+    const filing = compared.find(v => v.evidence_id === id)!;
+    return { ...detail, accession_number: filing.accession_number, transaction_shares: filing.transaction_shares,
+      source: filing.source, metadata_source: filing.metadata_source, raw_sha256: filing.raw_sha256,
+      transaction_xpath: "/ownershipDocument/nonDerivativeTable/nonDerivativeTransaction[1]",
+      transaction_node_text: `<nonDerivativeTransaction><transactionShares><value>${filing.transaction_shares}</value></transactionShares></nonDerivativeTransaction>` };
+  }, async h => {
+    await h.show("NVDA");
+    assert.match(h.text(), /原申报.*Form 4.*2026-09-11.*172,507 股/);
+    assert.match(h.text(), /修订.*Form 4\/A.*2026-10-13.*160,418 股/);
+    await h.click("查看申报详情", 0);
+    assert.equal(h.field("申报号"), original.accession_number);
+    assert.equal(h.field("取得股数"), "172,507 股");
+    assert.equal(h.field("原件来源"), "SEC EDGAR");
+    assert.match(h.text(), /1{64}/);
+    assert.match(h.text(), /<value>172507<\/value>/);
+    await h.click("查看申报详情", 1);
+    assert.equal(h.field("申报号"), revision.accession_number);
+    assert.equal(h.field("取得股数"), "160,418 股");
+    assert.equal(h.field("原件来源"), "GVE v5");
+    assert.match(h.text(), /2{64}/);
+    assert.match(h.text(), /<value>160418<\/value>/);
+    assert.doesNotMatch(h.text(), /<value>172507<\/value>/);
+    assert.deepEqual(requested, compared.map(x => x.evidence_id));
+  });
+});
+
+
+for (const changed of ["accession_number", "source", "raw_sha256"] as const) {
+  test("NVDA hides an XML detail that disagrees with the loaded " + changed, async () => {
+    const first = { ...item, evidence_id: "ev-000000000005", accession_number: "0002152188-26-000005",
+      filing_date: "2026-09-11", form_type: "4", amends_accession_number: undefined,
+      transaction_shares: 172507, source: "sec", raw_sha256: "1".repeat(64) };
+    const second = { ...item, transaction_shares: 160418, amends_accession_number: first.accession_number,
+      source: "gve_v5_ro", raw_sha256: "2".repeat(64) };
+    const changedValues = { accession_number: first.accession_number, source: "sec", raw_sha256: "3".repeat(64) };
+    await exercise(url => {
+      const id = url.searchParams.get("evidence_id");
+      if (!id) return { status: "ok", items: [first, second], missing: [] };
+      const filing = id === first.evidence_id ? first : second;
+      return { ...detail, accession_number: filing.accession_number, source: filing.source,
+        raw_sha256: filing.raw_sha256, metadata_source: filing.source,
+        ...(id === second.evidence_id ? { [changed]: changedValues[changed] } : {}) };
+    }, async h => {
+      await h.show("NVDA");
+      await h.click();
+      assert.match(h.text(), /原文已核验/);
+      await h.click("查看申报详情", 1);
+      assert.doesNotMatch(h.text(), /原文已核验/);
+      assert.equal(h.xmlDisclosure(), null);
+      assert.match(h.text(), /刷新/);
+    });
+  });
+}

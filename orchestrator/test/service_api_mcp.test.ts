@@ -1307,6 +1307,16 @@ test("🔴 直连资料问答只接受本轮真实 id 与页码", async () => {
       () => chatSend(ctx, { message: "请根据独特收入变化报告回答", llm, executionMode: "direct" }),
       (error: unknown) => error instanceof ServiceError && error.code === "report_citation_invalid",
     );
+    reply = "据公告 [资料:1225124326 p.2]";
+    await assert.rejects(
+      () => chatSend(ctx, { message: "请说明公告内容", llm, executionMode: "direct" }),
+      (error: unknown) => error instanceof ServiceError && error.code === "report_citation_invalid",
+    );
+    reply = `真实引用 [资料:${report.id} p.-]，另据 [资料:2026-014 p.-]`;
+    await assert.rejects(
+      () => chatSend(ctx, { message: "请根据独特收入变化报告回答", llm, executionMode: "direct" }),
+      (error: unknown) => error instanceof ServiceError && error.code === "report_citation_invalid",
+    );
     reply = `真实引用 [资料:${report.id} p.-]`;
     const ok = await chatSend(ctx, { message: "请根据独特收入变化报告回答", llm, executionMode: "direct" });
     assert.deepEqual(ok.report_sources, [{ id: report.id, name: report.name, page: null }]);
@@ -1314,6 +1324,33 @@ test("🔴 直连资料问答只接受本轮真实 id 与页码", async () => {
     globalThis.fetch = oldFetch;
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test("直连对话 HTTP 拒绝格式错误的资料引用", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vra-citation-http-"));
+  const ctx: ServiceContext = { repoRoot: REPO, dataRoot: root, python: PY, node: process.execPath };
+  const server = createApiServer(ctx, { token: TOKEN });
+  const oldFetch = globalThis.fetch;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    globalThis.fetch = oldFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    choices: [{ message: { role: "assistant", content: "伪造引用 [资料:1225124326 p.2]" }, finish_reason: "stop" }],
+  }), { headers: { "content-type": "application/json" } })) as typeof fetch;
+  const port = (server.address() as { port: number }).port;
+  const response = await oldFetch("http://127.0.0.1:" + port + "/chat", {
+    method: "POST", headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ message: "核对公告出处", executionMode: "direct",
+      llm: { provider: "mimo", baseURL: "https://direct.invalid/v1", apiKey: "test-direct-key", model: "mimo-v2.5" } }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.error, "report_citation_invalid");
+  assert.equal(body.reply, undefined);
 });
 
 test("全局 direct 模式在任何副作用前拒绝需要 Agent 的能力", async () => {

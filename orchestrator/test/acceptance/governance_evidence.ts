@@ -1,6 +1,6 @@
 // Run explicitly against the authorized offline samples in the product data root.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,11 +9,10 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { createApiServer } from "../../src/api.ts";
 import { governanceEvidence } from "../../src/finance/governance_evidence.ts";
-import { detectPython } from "../../src/init.ts";
-import { fetchEndpoint } from "../../src/service.ts";
+import { fetchEndpoint, serviceContext } from "../../src/service.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const ctx = { repoRoot, dataRoot: path.join(repoRoot, ".local"), python: detectPython(repoRoot, process.env.VRA_PYTHON) ?? "python3", node: process.execPath };
+const ctx = serviceContext({ repoRoot, python: process.env.VRA_PYTHON });
 const posix = { skip: process.platform === "win32" ? "offline ownership reads require POSIX directory descriptors" : false };
 const accession = "0002152188-26-000007";
 const digest = "2ac0f16ab6661c9ccd85c35f476657b9dbdc4b4109b15607709522e45de92f56";
@@ -40,12 +39,28 @@ test("governance view over the loopback HTTP API", posix, async t => {
     return body;
   }
   const list = await query("NVDA");
-  assert.equal(list.status, "partial");
-  assert.deepEqual(list.missing, ["amends_accession_number"]);
-  assert.equal(list.items.length, 1);
-  const [item] = list.items;
+  assert.equal(list.status, "ok");
+  assert.deepEqual(list.missing, []);
+  assert.equal(list.items.length, 2);
+  const [originalFiling, item] = list.items;
+  const rawOriginalHash = "21657169ed85656c099bdd3126f26de59d91b02c9f198d290a966af0ba29a7bc";
+  assert.equal(originalFiling.accession_number, "0002152188-26-000005");
+  assert.equal(originalFiling.form_type, "4");
+  assert.equal(originalFiling.filing_date, "2026-09-11");
+  assert.equal(originalFiling.transaction_shares, 172_507);
+  assert.equal(originalFiling.source, "sec");
+  assert.equal(originalFiling.raw_sha256, rawOriginalHash);
+  const originalSource = await query("NVDA", originalFiling.evidence_id);
+  assert.equal(originalSource.accession_number, originalFiling.accession_number);
+  assert.equal(originalSource.raw_sha256, rawOriginalHash);
+  assert.equal(originalSource.source, "sec");
+  assert.match(originalSource.transaction_node_text, /<value>172507<\/value>/);
   assert.equal(item.role_director, false);
-  assert.equal(item.amends_accession_number, "UNKNOWN");
+  assert.notEqual(item.evidence_id, originalFiling.evidence_id);
+  assert.equal(item.source, "gve_v5_ro");
+  assert.equal(item.transaction_shares, 160_418);
+  assert.equal(item.amends_accession_number, originalFiling.accession_number);
+  assert.equal(item.raw_sha256, digest);
   assert.equal(item.reporting_owner_cik, "0002152188");
   assert.equal(item.snapshot_version, "v5-2026-11-26");
   assert.equal(item.filing_date, "2026-10-13");
@@ -53,11 +68,18 @@ test("governance view over the loopback HTTP API", posix, async t => {
   const source = await query("NVDA", item.evidence_id);
   assert.equal(source.raw_sha256, digest);
   assert.equal(source.accession_number, accession);
+  assert.equal(source.source, "gve_v5_ro");
+  assert.match(source.transaction_node_text, /<value>160418<\/value>/);
   assert.equal(source.xpath, "/ownershipDocument/reportingOwner[1]");
   assert.equal(source.reporting_owner_name, "Parker Nicholas P.");
   assert.match(source.node_text, /<rptOwnerName>Parker Nicholas P\.<\/rptOwnerName>/);
   assert.match(source.node_text, /<isDirector>0<\/isDirector>/);
   assert.equal(item.evidence_id, "ev-a26458153859");
+
+  const fetched = await fetchEndpoint(ctx, { endpoint: "gve_us_form4a_offline", symbol: "NVDA", session: "paired-input", refresh: true });
+  assert.equal(fetched.exit_code, 0, JSON.stringify(fetched.envelope));
+  assert.equal(fetched.envelope.status, "ok");
+  assert.deepEqual(fetched.envelope.missing, []);
 
   const msft = await query("MSFT");
   assert.equal(msft.status, "ok");
@@ -168,35 +190,59 @@ test("governance view over the loopback HTTP API", posix, async t => {
   }
 });
 
-test("service fetchEndpoint reads the authorized export from its custom data root", posix, async t => {
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vra-governance-root-"));
+async function standaloneAmendment(t: TestContext, includeFile: boolean) {
+  const dataRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vra-governance-amendment-")));
   t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
-  const relative = `inputs/gve-nvda-form4a-${accession}/${accession}.xml`;
+  const manifest = "inputs/sec-ownership-samples.json";
+  const { schema_version, samples } = JSON.parse(fs.readFileSync(path.join(ctx.dataRoot, manifest), "utf8")) as {
+    schema_version: number;
+    samples: { NVDA: { form: string; accession_number: string; directory: string; file: string }[] };
+  };
+  const sample = samples.NVDA.find(item => item.form === "4/A" && item.accession_number === accession);
+  assert.ok(sample, "the isolated paired manifest must include the authorized amendment");
+  const relative = path.join("inputs", sample.directory, sample.file);
+  fs.mkdirSync(path.dirname(path.join(dataRoot, relative)), { recursive: true });
+  fs.writeFileSync(path.join(dataRoot, manifest), JSON.stringify({ schema_version, samples: { NVDA: sample } }));
   const bytes = fs.readFileSync(path.join(ctx.dataRoot, relative));
   assert.equal(bytes.length, 4189);
   assert.equal(createHash("sha256").update(bytes).digest("hex"), digest);
-  fs.mkdirSync(path.dirname(path.join(dataRoot, relative)), { recursive: true });
-  fs.writeFileSync(path.join(dataRoot, relative), bytes);
-  const manifest = "inputs/sec-ownership-samples.json";
-  fs.copyFileSync(path.join(ctx.dataRoot, manifest), path.join(dataRoot, manifest));
+  if (includeFile) fs.writeFileSync(path.join(dataRoot, relative), bytes);
   const customCtx = { ...ctx, dataRoot };
-  const result = await fetchEndpoint(customCtx, { endpoint: "gve_us_form4a_offline", symbol: "NVDA", session: "custom-root", refresh: true });
-  const envelope = result.envelope as { status: string; errors: unknown[]; evidence: { field: string; value: unknown; raw_ref: string }[] };
+  const result = await fetchEndpoint(customCtx, {
+    endpoint: "gve_us_form4a_offline", symbol: "NVDA", session: "standalone-amendment", refresh: true,
+  });
+  return { customCtx, result, bytes };
+}
+
+test("isolated amendment alone preserves the known evidence and the missing original", posix, async t => {
+  const { customCtx, result, bytes } = await standaloneAmendment(t, true);
+  const envelope = result.envelope as { status: string; errors: unknown[]; missing: string[];
+    evidence: { field: string; value: unknown; raw_ref: string }[] };
   assert.equal(result.exit_code, 2, JSON.stringify(envelope.errors));
   assert.equal(envelope.status, "partial");
+  assert.deepEqual(envelope.missing, ["amends_accession_number"]);
   assert.equal(envelope.evidence.length, 5);
-  const role = envelope.evidence.find(item => item.field === "role_director")!;
+  assert.equal(envelope.evidence.find(item => item.field === "amends_accession_number")?.value, "UNKNOWN");
+  const role = envelope.evidence.find(item => item.field === "role_director");
+  assert.ok(role);
   assert.equal(role.value, false);
-  const raw = fs.readFileSync(path.join(dataRoot, result.out_dir, role.raw_ref));
+  const raw = fs.readFileSync(path.join(customCtx.dataRoot, result.out_dir, role.raw_ref));
   assert.deepEqual(raw, bytes);
-  // Removing only the custom-root input must fail, even though the repository still has its sample.
-  fs.unlinkSync(path.join(dataRoot, relative));
-  const missing = await fetchEndpoint(customCtx, { endpoint: "gve_us_form4a_offline", symbol: "NVDA", session: "missing-root", refresh: true });
-  const failed = missing.envelope as { status: string; evidence: unknown[]; errors: { error: string }[] };
-  assert.equal(missing.exit_code, 3);
-  assert.equal(failed.status, "failed");
-  assert.deepEqual(failed.evidence, []);
-  assert.deepEqual(failed.errors.map(error => error.error), ["ValueError: INVALID_SAMPLE"]);
+  const view = await governanceEvidence(customCtx, { symbol: "NVDA" }, new AbortController().signal);
+  assert.ok("items" in view && Array.isArray(view.items));
+  assert.equal(view.status, "partial");
+  assert.deepEqual(view.items.map(item => item.evidence_id), ["ev-a26458153859"]);
+});
+
+test("registered isolated amendment with a missing file fails without reading another data root", posix, async t => {
+  const { customCtx, result } = await standaloneAmendment(t, false);
+  const envelope = result.envelope as { status: string; evidence: unknown[]; errors: { error: string }[] };
+  assert.equal(result.exit_code, 3);
+  assert.equal(envelope.status, "failed");
+  assert.deepEqual(envelope.evidence, []);
+  assert.deepEqual(envelope.errors.map(error => error.error), ["ValueError: INVALID_SAMPLE"]);
+  await assert.rejects(governanceEvidence(customCtx, { symbol: "NVDA" }, new AbortController().signal),
+    { code: "source_unavailable" });
 });
 
 test("HK HTTP view distinguishes a damaged original and a verified but unsupported Form 3A", posix, async t => {

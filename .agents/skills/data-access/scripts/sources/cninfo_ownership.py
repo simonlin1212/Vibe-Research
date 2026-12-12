@@ -25,6 +25,11 @@ CN_DATE = r"(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日"
 SHARES = r"((?:[1-9]\d{0,2}(?:,\d{3})+)|[1-9]\d*)\s*股"
 NAME = r"[\w（）()·& .-]+"
 UNREPORTED = ("average_price", "per_trade_details")
+NOT_DISCLOSED_NOTE = "本次核验的公告结果表未披露"
+RESULT_FIELDS = ("股东名称", "减持数量", "减持期间", "减持方式及对应减持数量")
+KNOWN_RESULT_FIELDS = (*RESULT_FIELDS, "减持计划首次披露日期", "减持价格区间", "减持总金额",
+                       "减持完成情况", "减持比例", "原计划减持比例", "当前持股数量", "当前持股比例")
+RESULT_INTRO = {"（一）大股东因以下事项披露减持计划实施结果：", "减持计划实施完毕"}
 
 
 def _samples(inputs_fd: int) -> dict:
@@ -72,7 +77,7 @@ def _ownership_result(raw: bytes, code: str, disclosed: str) -> dict:
     rows = section.split("（二）", 1)[0]
     excerpt = [heading]
     values = {}
-    for label in ("股东名称", "减持数量", "减持期间", "减持方式及对应减持数量"):
+    for label in RESULT_FIELDS:
         matches = re.findall(rf"(?m)^[ \t]*{re.escape(label)}[ \t]+[^\r\n]+$", rows)
         if len(matches) != 1:
             raise ValueError("INCOMPLETE_RESULT_TABLE")
@@ -93,7 +98,13 @@ def _ownership_result(raw: bytes, code: str, disclosed: str) -> dict:
     if not start <= end <= disclosed:
         raise ValueError("INVALID_CHANGE_PERIOD")
 
+    # An unrecognized row leaves the two values UNKNOWN without an absence claim.
+    known_layout = all(
+        line in RESULT_INTRO or re.split(r"[ \t]+", line, maxsplit=1)[0] in KNOWN_RESULT_FIELDS
+        for line in map(str.strip, rows.splitlines()) if line
+    )
     return {
+        "_known_result_layout": known_layout,
         "secName": identity[2], "issuer_announcement_number": identity[3],
         "shareholder_name": shareholder, "change_direction": method[2], "change_method": method[1],
         "change_period_start": start, "change_period_end": end, "change_shares": shares,
@@ -150,9 +161,10 @@ def map_sample(row: dict, ctx: dict) -> dict:
     return {
         "evidence": [
             ev(ctx, key, value, "股" if key == "change_shares" else "text",
-               row["disclosure_date"], as_of=row["disclosure_date"], record_key=row["announcementId"])
+               row["disclosure_date"], as_of=row["disclosure_date"], record_key=row["announcementId"],
+               note=NOT_DISCLOSED_NOTE if key in UNREPORTED and row.get("_known_result_layout") else None)
             for key, value in values.items()
         ],
         "missing": list(UNREPORTED),
-        "extra": {key: value for key, value in row.items() if key not in values},
+        "extra": {key: value for key, value in row.items() if key not in values and key != "_known_result_layout"},
     }

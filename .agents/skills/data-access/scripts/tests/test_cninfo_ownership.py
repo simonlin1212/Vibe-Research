@@ -18,12 +18,12 @@ DIRECTORY = "cninfo-688041-1225124326"
 FILENAME = "1225124326.PDF"
 
 
-def pdf_bytes(shares: int = 4200) -> bytes:
+def pdf_bytes(shares: int = 4200, extra_rows: tuple[str, ...] = ()) -> bytes:
     pages = (
         ("证券代码：688041    证券简称：海光信息    公告编号：2026-014",),
         ("二、减持计划的实施结果", "股东名称    测试股东企业（有限合伙）",
          "减持数量    "+f"{shares:,}"+"股", "减持期间    2026年4月 8日～2026年 4月 17日",
-         "减持方式及对应减持数量    大宗交易减持，"+f"{shares:,}"+"股"),
+         "减持方式及对应减持数量    大宗交易减持，"+f"{shares:,}"+"股", *extra_rows),
     )
     writer = PdfWriter()
     chars = sorted(set("".join(line for page in pages for line in page)))
@@ -96,6 +96,7 @@ def assert_failure(proc, error, sample):
     body = json.loads(proc.stdout)
     assert body["status"] == "failed"
     assert body["evidence"] == []
+    assert "本次核验的公告结果表未披露" not in proc.stdout
     assert [row["error"] for row in body["errors"]] == ([error] if isinstance(error, str) else error)
     assert "traceback_tail" not in body["extra"]
     assert str(sample[0]) not in proc.stdout + proc.stderr
@@ -121,6 +122,10 @@ def test_cn_pdf_cli_extracts_fixture_rows_and_canonicalizes_alias(sample):
             "change_period_end": "2026-04-17", "change_shares": 4200,
             "average_price": "UNKNOWN", "per_trade_details": "UNKNOWN",
         }
+        assert {name: row["note"] for name, row in fields.items() if "note" in row} == {
+            "average_price": "本次核验的公告结果表未披露",
+            "per_trade_details": "本次核验的公告结果表未披露",
+        }
         assert all(row["source"] == "cninfo" for row in fields.values())
         ids.append({name: row["id"] for name, row in fields.items()})
         extra = body["extra"]
@@ -135,6 +140,20 @@ def test_cn_pdf_cli_extracts_fixture_rows_and_canonicalizes_alias(sample):
         assert (out / refs.pop()).read_bytes() == pdf.read_bytes()
         assert str(root) not in proc.stdout + proc.stderr
     assert ids[0] == ids[1]
+
+
+
+def test_cn_pdf_unrecognized_result_rows_do_not_assert_non_disclosure(sample):
+    root, manifest, pdf = sample
+    raw = pdf_bytes(extra_rows=("减持均价    233.00元/股", "单笔交易明细    2026-04-08 4,200股"))
+    pdf.write_bytes(raw)
+    doc = json.loads(manifest.read_text())
+    doc["samples"]["688041"].update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    manifest.write_text(json.dumps(doc))
+    proc = run_cli(sample, "688041", root / "run")
+    assert proc.returncode == 2
+    assert json.loads(proc.stdout)["status"] == "partial"
+    assert "本次核验的公告结果表未披露" not in proc.stdout
 
 
 @pytest.mark.parametrize("symbol", ["688256", "688256.SH"])

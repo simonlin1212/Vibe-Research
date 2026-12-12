@@ -45,7 +45,16 @@ export class GovernanceRequest {
     try {
       if (id) {
         const source = await governanceSource(symbol, id, signal);
-        if (request === this.sequence) this.publish({ ...this.state, detail: { id, source }, message: "" });
+        if (request !== this.sequence) return;
+        const item = this.state.items.find(item => item.evidence_id === id);
+        if (item && item.kind === undefined && (source.kind !== undefined
+            || source.accession_number !== item.accession_number
+            || ((item.raw_sha256 !== undefined || item.source !== undefined)
+              && (source.raw_sha256 !== item.raw_sha256 || source.source !== item.source)))) {
+          this.publish({ items: this.state.items, message: "申报原件与列表不一致，请刷新页面后重试。" });
+          return;
+        }
+        this.publish({ ...this.state, detail: { id, source }, message: "" });
       } else {
         const result = await governanceList(symbol, signal);
         if (request === this.sequence) this.publish({ items: result.items, message: "" });
@@ -83,6 +92,15 @@ function FilingReport({ symbol, item, source }: { symbol: string; item: SecGover
   if (item.form_type.endsWith("/A")) {
     filing.push(["修订说明", item.amends_accession_number === "UNKNOWN"
       ? AMENDMENT_UNKNOWN : "原申报号 " + item.amends_accession_number]);
+    if (item.pairing_evidence) {
+      filing.push(["配对依据", "SEC 申报人索引与修订原文对应，交易日期、代码、方向及持有方式一致。"]);
+    }
+  }
+  if (item.transaction_shares !== undefined) {
+    filing.push(["取得股数", item.transaction_shares.toLocaleString("zh-CN") + " 股"]);
+  }
+  if (source.metadata_source) {
+    filing.push(["原件来源", source.metadata_source], ["原件 SHA-256", source.raw_sha256]);
   }
   const roles = [
     ["董事", reportedFlag(item.role_director)],
@@ -116,6 +134,10 @@ function FilingReport({ symbol, item, source }: { symbol: string; item: SecGover
       <summary className="cursor-pointer select-none hover:text-foreground">核对原始 XML 片段</summary>
       <p className="mt-2 break-all text-xs">原文节点 <code>{source.xpath}</code></p>
       <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs text-foreground">{source.node_text}</pre>
+      {source.transaction_node_text && <>
+        <p className="mt-2 break-all text-xs">交易原文节点 <code>{source.transaction_xpath}</code></p>
+        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs text-foreground">{source.transaction_node_text}</pre>
+      </>}
     </details>
   </section>;
 }
@@ -217,13 +239,23 @@ export function GovernanceContent({ symbol, state, onSource }: { symbol: string;
           {detail && <CnOwnershipReport item={item} source={detail} />}
         </div>;
       }
-      const filingSource = source?.kind === undefined ? source : undefined;
+      const filingSource = source?.kind === undefined && source?.accession_number === item.accession_number
+        ? source : undefined;
+      const confirmedRevision = item.form_type === "4/A" && item.amends_accession_number
+        && item.amends_accession_number !== "UNKNOWN";
+      const original = item.form_type === "4" && state.items.some(other =>
+        other.kind === undefined && other.amends_accession_number === item.accession_number);
+      const label = confirmedRevision ? "修订" : original ? "原申报" : undefined;
       return <div key={item.evidence_id} className="space-y-2">
-        {!filingSource && <>
+        {label && <p>{label} · Form {item.form_type} · {item.filing_date}
+          {item.transaction_shares === undefined ? "" : " · " + item.transaction_shares.toLocaleString("zh-CN") + " 股"}</p>}
+        {!label && !filingSource && <>
           <p>{item.filing_date} · Form {item.form_type} · {item.reporting_owner_name} 在本次申报中的董事标志为{reportedFlag(item.role_director)}</p>
           {item.amends_accession_number === "UNKNOWN" && <p className="text-sm text-muted-foreground">{AMENDMENT_UNKNOWN}</p>}
         </>}
-        <button type="button" className="text-sm text-primary underline" aria-expanded={!!filingSource} onClick={() => onSource(item.evidence_id)}>
+        <button type="button" className="text-sm text-primary underline" aria-expanded={!!filingSource}
+          aria-label={label ? (filingSource ? "收起" : "查看") + label + "详情" : undefined}
+          onClick={() => onSource(item.evidence_id)}>
           {filingSource ? "收起申报详情" : "查看申报详情"}
         </button>
         {filingSource && <FilingReport symbol={symbol} item={item} source={filingSource} />}
