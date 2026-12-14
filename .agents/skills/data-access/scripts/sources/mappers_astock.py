@@ -153,16 +153,19 @@ def tencent_kline_map(result, ctx: dict) -> dict:
     rows = sorted(rows, key=lambda r: str(r.get(dk)))
     last = rows[-1]
     adj = "none" if minute else {"qfq": "qfq", "hfq": "hfq"}.get(str(last.get("adjust") or ""), "none")
-    unit, vunit = _cn_price_unit(code), _cn_volume_unit(code)
+    (unit, cur), vunit = _price_unit_currency(code), _cn_volume_unit(code)
     period = str(ctx["args"].get("period") or "day")
     stamp = str(last.get(dk))
-    note = f"{code} {period};" + ("分钟线只有不复权" if minute else f"复权={adj}") + ";腾讯无成交额"
-    evs = _fields(c, last, [("close", f"kline_close_{adj}", unit), ("open", f"kline_open_{adj}", unit), ("high", f"kline_high_{adj}", unit),
-                            ("low", f"kline_low_{adj}", unit), ("volume", "kline_volume", vunit)],
+    note = f"{code} {period};" + ("分钟线只有不复权、没有成交额" if minute else f"复权={adj}")
+    evs = _fields(c, last, [(k, f"kline_{k}_{adj}", unit, cur) for k in ("close", "open", "high", "low")] + [("volume", "kline_volume", vunit)]
+                  + ([] if minute else [("amount", "kline_amount", "元" if unit == "点" else unit, "CNY" if unit == "点" else cur), ("turnover_rate_pct", "kline_turnover_rate", "%")]),
                   stamp if minute else _d(stamp), record_key=f"{code}:{period}:{stamp}", note=note, as_of=_d(stamp), adjustment=adj)
-    evs.append(_count(c, "kline_points", len(rows), "根", _span(rows, dk), note=f"{code} {period}"))
-    cols = {"date": dk, "open": "open", "high": "high", "low": "low", "close": "close", "volume": "volume"}
-    return out(evs, extra={"code": code, "period": period, "adjust": adj, "rows": len(rows), "last3": rows[-3:], "calc_hint": _hint(cols)})
+    empty = [f"{a}~{b}" for a, b in attrs.get("windows_without_bars") or []]
+    evs.append(_count(c, "kline_points", len(rows), "根", _span(rows, dk),
+                      note=f"{code} {period}" + (f";{'、'.join(empty)} 一根都没有,多半是长期停牌或退市,请核对" if empty else "")))
+    cols = {"date": dk, "open": "open", "high": "high", "low": "low", "close": "close", "volume": "volume", **({} if minute else {"amount": "amount"})}
+    return out(evs, extra={"code": code, "period": period, "adjust": adj, "rows": len(rows), "last3": rows[-3:], "calc_hint": _hint(cols),
+                           **({"windows_without_bars": empty} if empty else {})})
 
 
 def tdx_daily_package_map(result, ctx: dict) -> dict:
@@ -723,3 +726,264 @@ def convertible_bonds_map(result, ctx: dict) -> dict:
                               ("premium_pct", "cb_premium", "%"), ("issue_size_100m", "cb_issue_size", "亿元")],
                        day, record_key=f"cb:{r.get('code')}", note=f"{r.get('code')} {r.get('name')};正股 {r.get('stock_code')} {r.get('stock_name')};{r.get('status')};评级 {r.get('rating')}")
     return out(evs, extra={"rows": len(rows)})
+
+
+# ---------- a-stock-data v3.11.0 ----------
+def _top_rows(ctx: dict, rows: list, attrs: dict, *, count_field: str, unit: str, day: str, specs, key_of, note_of, order=None,
+              count_note: Optional[str] = None, period_of=None, extra: Optional[dict] = None, status: Optional[str] = None,
+              degraded: Optional[str] = None) -> dict:
+    """榜单 / 名单:一条总数 + 按 order 从大到小的前 EV_CAP 行,全表在 extracted 文件里。rows 不为空才调用。"""
+    c = _bind(ctx, rows, attrs)
+    evs = [_count(c, count_field, len(rows), unit, day, note=count_note)]
+    picked = sorted(rows, key=lambda r: (to_float(r.get(order)) is not None, to_float(r.get(order)) or 0), reverse=True) if order else rows
+    for r, key in zip(picked[:EV_CAP], _unique_keys([key_of(r) for r in picked])):
+        evs += _fields(c, r, specs, period_of(r) if period_of else day, record_key=key, note=note_of(r))
+    return out(evs, extra={"rows": len(rows), **(extra or {})}, status=status, degraded=degraded)
+
+
+def market_snapshot_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    unmatched = attrs.get("unmatched_codes") or []
+    if not rows:
+        return out([], status="failed", reason=f"全市场快照里没有:{','.join(unmatched)}" if unmatched else "全市场快照为空")
+    total = attrs.get("total_rows", len(rows))
+    return _top_rows(ctx, rows, attrs, count_field="market_snapshot_count", unit="只", day=today_str(), order="amount_wan",
+                     count_note=f"板块={ctx['args'].get('board', 'all')},共 {total} 只;证据按成交额从大到小取前 {EV_CAP} 只,全表见 raw",
+                     specs=[("price", "price", "元"), ("change_pct", "change_pct", "%"), ("volume_lot", "volume", "手"), ("amount_wan", "turnover_amount", "万元"),
+                            ("turnover_pct", "turnover_rate", "%"), ("pe_ttm", "pe_ttm", "倍"), ("pb", "pb", "倍"), ("mcap_yi", "total_market_cap", "亿元"),
+                            ("float_mcap_yi", "float_market_cap", "亿元"), ("main_net_wan", "main_net_inflow", "万元")],
+                     key_of=lambda r: str(r.get("code")), note_of=lambda r: f"{r.get('name')}" + (";停牌" if r.get("suspended") else ""),
+                     extra={"total_rows": total, "unmatched_codes": unmatched},
+                     status="partial" if unmatched else None, degraded=f"快照里没有:{','.join(unmatched)}" if unmatched else None)
+
+
+def _price_unit_currency(code: str) -> tuple[str, Optional[str]]:
+    """沪 B 报美元、深 B 报港元、指数报点,其余报人民币元。"""
+    if code.startswith("sh900"):
+        return "美元", "USD"
+    if code.startswith("sz200"):
+        return "港元", "HKD"
+    unit = _cn_price_unit(code)
+    return unit, None if unit == "元" else "n/a"
+
+
+def _bars_volume_unit(code: str) -> str:
+    """统一成股的两家 K 线:个股(含 B 股)是股、指数是股、基金是份;可转债是张,来源原始计数。"""
+    if _is_cn_stock(code) or _cn_price_unit(code) == "点" or code.startswith(("sh900", "sz200")):
+        return "股"
+    return "来源原值" if code[2:4] in ("11", "12") else "份"
+
+
+def daily_bars_map(result, ctx: dict) -> dict:
+    """同花顺 / 上交所 K 线:量统一成股,带成交额。"""
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="K 线返回 0 根")
+    c = _bind(ctx, rows, attrs)
+    code, dk = str(rows[-1].get("code")), "datetime" if "datetime" in rows[0] else "date"
+    last, stamp = rows[-1], str(rows[-1].get(dk))
+    adj, period = str(last.get("adjust") or "none"), str(ctx["args"].get("period") or "day")
+    (unit, cur), vunit = _price_unit_currency(code), _bars_volume_unit(code)
+    evs = _fields(c, last, [(k, f"kline_{k}_{adj}", unit, cur) for k in ("close", "open", "high", "low")]
+                  + [("volume", "kline_volume", vunit), ("amount", "kline_amount", "元" if unit == "点" else unit, "CNY" if unit == "点" else cur)],
+                  stamp if dk == "datetime" else _d(stamp), record_key=f"{code}:{period}:{stamp}", note=f"{code} {period};复权={adj}",
+                  as_of=_d(stamp), adjustment=adj)
+    evs.append(_count(c, "kline_points", len(rows), "根", _span(rows, dk), note=f"{code} {period}"))
+    cols = {"date": dk, **{k: k for k in ("open", "high", "low", "close", "volume", "amount")}}
+    return out(evs, extra={"code": code, "period": period, "adjust": adj, "rows": len(rows), "last3": rows[-3:], "calc_hint": _hint(cols)})
+
+
+def etf_pcf_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="申赎清单为空")
+    head, day, held = rows[0], _d(rows[0].get("trading_day")), [r for r in rows if not r.get("is_cash_row")]
+    res = _top_rows(ctx, held or rows, attrs, count_field="etf_pcf_member_count", unit="只", day=day, order=None,
+                    count_note=f"{head.get('etf_code')} 一篮子成分,不含「申赎现金」占位行;前 {EV_CAP} 只出证据,全表见 raw",
+                    specs=[("quantity", "etf_pcf_quantity", "股"), ("substitute_rule", "etf_pcf_substitute_rule", "text")],
+                    key_of=lambda r: f"{r.get('etf_code')}:{r.get('code')}", note_of=lambda r: f"{r.get('code')} {r.get('name')}")
+    c = dict(ctx, raw_ref=res["evidence"][0]["raw_ref"])
+    res["evidence"] += _fields(c, head, [("creation_unit", "etf_creation_unit", "份"), ("nav", "etf_nav", "元"), ("nav_per_cu", "etf_nav_per_creation_unit", "元"),
+                                         ("estimated_cash", "etf_estimated_cash", "元")], day, record_key=str(head.get("etf_code")), note="净值是上一交易日的")
+    res["extra"]["cash_rows"] = len(rows) - len(held)
+    return res
+
+
+def nbs_data_map(result, ctx: dict) -> dict:
+    """每个指标各出最新一期,期数新的排前面;超过 EV_CAP 个指标时只出前面的,并写明。"""
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="统计局这段时间没有已发布的数")
+    c = _bind(ctx, rows, attrs)
+    latest: dict[str, dict] = {}
+    for r in rows:
+        k = _rk(r.get("table"), r.get("indicator"))
+        if k not in latest or str(r.get("period")) > str(latest[k].get("period")):
+            latest[k] = r
+    periods = sorted(str(r.get("period")) for r in rows)
+    evs = [_count(c, "nbs_points", len(rows), "条", f"{periods[0]}..{periods[-1]}", note=f"{len(latest)} 个指标;前 {EV_CAP} 个出证据,全表见 raw")]
+    for key, r in sorted(latest.items(), key=lambda kv: str(kv[1].get("period")), reverse=True)[:EV_CAP]:   # 换过表的指标,旧表停在前几年,往后排
+        evs.append(ev(c, "nbs_value", r.get("value"), str(r.get("unit") or "来源未标单位"), str(r.get("period")), currency="n/a", record_key=key,
+                      note=f"{r.get('indicator')};{r.get('table')}"))
+    return out(evs, extra={"indicators": len(latest), "rows": len(rows)})
+
+
+def nbs_catalog_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="统计局目录为空")
+    c = _bind(ctx, rows, attrs)
+    evs = [_count(c, "nbs_catalog_count", len(rows), "条", today_str())]
+    evs += [ev(c, "nbs_catalog_entry", str(r.get("name")), "text", today_str(), currency="n/a", record_key=str(r.get("name")),
+               note="可以直接取数" if r.get("is_leaf") else "下面还有一级") for r in rows[:EV_CAP]]
+    return out(evs, extra={"entries": [{"name": r.get("name"), "is_leaf": r.get("is_leaf")} for r in rows]})
+
+
+def cny_central_parity_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="这段时间没有中间价")
+    c = _bind(ctx, rows, attrs)
+    latest: dict[str, dict] = {}
+    for r in rows:
+        if str(r.get("date")) >= str(latest.get(str(r.get("pair")), {}).get("date", "")):
+            latest[str(r.get("pair"))] = r
+    evs = []
+    for pair, r in latest.items():
+        evs += _fields(c, r, [("rate", "cny_central_parity", "比价", "n/a")], _d(r.get("date")), record_key=pair, note=f"{pair} 官方中间价")
+    evs.append(_count(c, "series_points", len(rows), "条", _span(rows, "date")))
+    return out(evs, extra={"pairs": sorted(latest)})
+
+
+def shibor_rates_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="这段时间没有 Shibor")
+    tenors = ("on", "1w", "2w", "1m", "3m", "6m", "9m", "1y")
+    return _latest_and_series(ctx, rows, [(t, f"shibor_{t}", "%") for t in tenors], record_key_of=lambda r: f"shibor:{r.get('date')}",
+                              hint_cols={"date": "date", **{t: t for t in tenors}}, attrs=attrs)
+
+
+def index_daily_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="官方指数日线为空")
+    return _latest_and_series(ctx, rows, [("close", "index_close", "点"), ("open", "index_open", "点"), ("high", "index_high", "点"), ("low", "index_low", "点"),
+                                          ("change_pct", "index_change_pct", "%"), ("volume", "index_volume", "股"), ("amount", "index_amount", "元"),
+                                          ("pe_ttm", "index_pe_ttm", "倍")],
+                              record_key_of=lambda r: f"{r.get('code')}:{r.get('date')}", note=f"{rows[-1].get('name')};编制方官网日线",
+                              hint_cols={"date": "date", **{k: k for k in ("open", "high", "low", "close", "volume", "amount", "pe_ttm")}}, attrs=attrs)
+
+
+# ---------- 23 公募基金 ----------
+def fund_list_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([_count(_bind(ctx, rows, attrs), "fund_count", 0, "只", today_str())], status="partial", degraded="没有匹配的基金")
+    return _top_rows(ctx, rows, attrs, count_field="fund_count", unit="只", day=today_str(), count_note=f"全部基金 {attrs.get('total_rows')} 只",
+                     specs=[("name", "fund_name", "text")], key_of=lambda r: str(r.get("code")), note_of=lambda r: f"{r.get('code')};{r.get('type')}")
+
+
+def fund_nav_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="这段时间没有净值")
+    money = bool(rows[0].get("money_fund"))
+    specs = ([("nav", "money_fund_income_per_10k", "元"), ("acc_nav", "money_fund_yield_7d", "%")] if money
+             else [("nav", "fund_nav", "元"), ("acc_nav", "fund_acc_nav", "元"), ("change_pct", "fund_nav_change", "%")])
+    return _latest_and_series(ctx, rows, specs, record_key_of=lambda r: f"{r.get('code')}:{r.get('date')}",
+                              note="货币基金:每万份收益与七日年化,不是净值" if money else "单位净值 / 累计净值;没有分红复权",
+                              hint_cols=None if money else {"date": "date", "nav": "nav", "acc_nav": "acc_nav"}, extra={"money_fund": money}, attrs=attrs)
+
+
+def fund_holdings_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([_count(_bind(ctx, rows, attrs), "fund_holding_count", 0, "条", today_str())], status="partial",
+                   degraded="没有股票持仓(债券 / 货币 / 联接基金,或这一年还没披露)")
+    latest = max(str(r.get("report_date")) for r in rows)
+    return _top_rows(ctx, [r for r in rows if str(r.get("report_date")) == latest], attrs, count_field="fund_holding_count", unit="条", day=_d(latest),
+                     count_note="最近一期披露的前十大重仓股,不是完整持仓", specs=[("pct_of_nav", "fund_holding_pct_of_nav", "%"),
+                     ("shares_wan", "fund_holding_shares", "万股"), ("value_wan", "fund_holding_value", "万元")],
+                     key_of=lambda r: f"{r.get('fund')}:{latest}:{r.get('rank')}", note_of=lambda r: f"{r.get('code')} {r.get('name')}",
+                     extra={"report_dates": sorted({str(r.get("report_date")) for r in rows})})
+
+
+def fund_rank_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="基金排行为空")
+    sort = str(ctx["args"].get("sort") or "1y")
+    cols = {"1d": "chg_1d", "1w": "chg_1w", "1m": "chg_1m", "3m": "chg_3m", "6m": "chg_6m", "1y": "chg_1y", "2y": "chg_2y", "3y": "chg_3y", "ytd": "chg_ytd",
+            "since": "chg_since"}
+    return _top_rows(ctx, rows, attrs, count_field="fund_rank_count", unit="只", day=_d(max(str(r.get("date")) for r in rows)),
+                     count_note=f"类型={ctx['args'].get('kind', 'all')};按 {sort} 涨幅排;历史业绩,不代表以后",
+                     specs=[(cols.get(sort, "chg_1y"), f"fund_return_{sort}", "%"), ("nav", "fund_nav", "元")],
+                     period_of=lambda r: _d(r.get("date")), key_of=lambda r: str(r.get("code")), note_of=lambda r: f"{r.get('code')} {r.get('name')}")
+
+
+# ---------- v3.11.0 备胎 ----------
+def fund_flow_tencent_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="腾讯资金流为空")
+    return _latest_and_series(ctx, rows, [("main_net", "main_net_inflow", "元"), ("super_net", "super_net_inflow", "元"), ("big_net", "large_net_inflow", "元"),
+                                          ("mid_net", "medium_net_inflow", "元"), ("small_net", "small_net_inflow", "元")],
+                              record_key_of=lambda r: f"{r.get('code')}:{r.get('date')}", note="腾讯口径(单笔 ≥20 万元或 ≥6 万股算主力),不能和东财的数混着比",
+                              hint_cols={"date": "date", "main_net": "main_net"}, attrs=attrs)
+
+
+def board_rank_tencent_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="腾讯板块排行为空")
+    return _top_rows(ctx, rows, attrs, count_field="board_count", unit="个", day=today_str(), order="main_net_wan",
+                     count_note=f"kind={ctx['args'].get('kind', 'industry')};按当日主力净流入排,前 {EV_CAP} 个出证据,全表见 raw",
+                     specs=[("change_pct", "board_change_pct", "%"), ("main_net_wan", "board_main_net", "万元"), ("main_net_5d_wan", "board_main_net_5d", "万元"),
+                            ("amount_wan", "board_amount", "万元"), ("up_count", "board_up_count", "家"), ("total_count", "board_member_count", "家")],
+                     key_of=lambda r: str(r.get("code")), note_of=lambda r: f"{r.get('name')};领涨 {r.get('leader_name')} {r.get('leader_change_pct')}%")
+
+
+def stock_boards_tencent_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([], status="failed", reason="腾讯没有这只股票的所属板块")
+    return _top_rows(ctx, rows, attrs, count_field="board_membership_count", unit="个", day=today_str(), specs=[("board_name", "board_membership", "text")],
+                     key_of=lambda r: str(r.get("board_code")), note_of=lambda r: f"{r.get('kind')};当日涨跌 {r.get('change_pct')}%")
+
+
+def limit_pool_cls_map(result, ctx: dict) -> dict:
+    kind = str(ctx["args"].get("kind") or "up")
+    prefix = {"up": "limit_up_pool", "streak": "limit_up_streak_pool", "broken": "break_board_pool", "down": "limit_down_pool"}.get(kind, "limit_pool")
+    rows, attrs = _table(result)
+    if not rows:
+        return out([_count(_bind(ctx, rows, attrs), f"{prefix}_count", 0, "只", today_str())], status="partial", degraded="最近一个交易日这个池是空的")
+    day = _d(max(str(r.get("time") or "") for r in rows))
+    return _top_rows(ctx, rows, attrs, count_field=f"{prefix}_count", unit="只", day=day, order="limit_up_days",
+                     count_note="财联社口径,含 ST(东财涨停池不含);只有最近一个交易日",
+                     specs=[("price", "pool_price", "元"), ("change_pct", "pool_change_pct", "%"), ("limit_up_days", "pool_limit_days", "板")],
+                     key_of=lambda r: str(r.get("code")), note_of=lambda r: f"{r.get('code')} {r.get('name')};{r.get('time')};{str(r.get('reason') or '')[:60]}",
+                     extra={"pool": prefix, "date": day})
+
+
+def block_trade_tdx_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([_count(_bind(ctx, rows, attrs), "block_trade_count", 0, "笔", today_str())], status="partial", degraded="这一天没有大宗交易")
+    return _top_rows(ctx, rows, attrs, count_field="block_trade_count", unit="笔", day=_d(rows[0].get("date")), order="amount_wan",
+                     count_note=f"全市场;按成交额取前 {EV_CAP} 笔,全表见 raw",
+                     specs=[("price", "block_trade_price", "元"), ("premium_pct", "block_trade_premium_pct", "%"), ("volume_wan", "block_trade_volume", "万股"),
+                            ("amount_wan", "block_trade_amount", "万元")],
+                     key_of=lambda r: _rk(r.get("date"), r.get("code"), r.get("price"), r.get("volume_wan"), r.get("buyer"), r.get("seller")),
+                     note_of=lambda r: f"{r.get('code')} {r.get('name')};买方={r.get('buyer')};卖方={r.get('seller')}")
+
+
+def dragon_tiger_tdx_map(result, ctx: dict) -> dict:
+    rows, attrs = _table(result)
+    if not rows:
+        return out([_count(_bind(ctx, rows, attrs), "dragon_tiger_seat_count", 0, "条", today_str())], status="partial", degraded="这段时间没有上过龙虎榜")
+    return _top_rows(ctx, sorted(rows, key=lambda r: str(r.get("date")), reverse=True), attrs, count_field="dragon_tiger_seat_count", unit="条",
+                     day=_span(rows, "date"), count_note="买卖席位明细;当日榜和三日榜分开给,别直接相加",
+                     specs=[("buy_amount", "lhb_seat_buy", "元"), ("sell_amount", "lhb_seat_sell", "元")], period_of=lambda r: _d(r.get("date")),
+                     key_of=lambda r: _rk(r.get("code"), r.get("date"), r.get("list_type"), r.get("side"), r.get("rank"), r.get("branch")),
+                     note_of=lambda r: f"{r.get('list_type')}榜 {r.get('side')}{r.get('rank')} {r.get('branch')};{str(r.get('reason') or '')[:60]}")

@@ -14,6 +14,7 @@ import argparse
 import errno
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -382,12 +383,14 @@ def parse_symbol_or_exit(symbol: str, script: str, out_dir: Optional[str] = None
 
 
 def to_float(v: Any) -> Optional[float]:
+    """转成有限小数；空值、占位符、NaN / 无穷大都返回 None(pandas 的空格子就是 NaN,不能当成有数)。"""
     try:
         if v is None or v == "" or v == "--" or v == "-":
             return None
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return None
+    return n if math.isfinite(n) else None
 
 
 class quiet_stdout:

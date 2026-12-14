@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""日 K 线(前复权)。主源:腾讯 fqkline(qfq,不封 IP);备源:东财 push2his kline(fqt=1 前复权;本域在部分网络断连)。
+"""日 K 线(前复权)。主源:腾讯 newfqkline(qfq,不封 IP,三个入口轮流试;旧的 fqkline 有时返回 HTTP 501);备源:东财 push2his kline(fqt=1 前复权;本域在部分网络断连)。
 
 校验每行:日期 YYYY-MM-DD、OHLC 与成交量可解析为数、日期升序;不合格行剔除并记 missing(→ partial);
 最新收盘不可解析 → 该源视为失败,尝试备源。原始序列(传输层响应)落盘 raw/;evidence 只给最新收盘与条数;
@@ -19,7 +19,9 @@ from common import (EM_PUSH2HIS_HOSTS, UA, base_parser, em_multi_host, em_secid,
                     parse_symbol_or_exit, record_error, result_skeleton, save_raw, tencent_code, to_float)
 
 SCRIPT = "fetch_kline"
-EP_EM, EP_TX = "push2his/api/qt/stock/kline/get", "web.ifzq.gtimg.cn/fqkline"
+EP_EM, EP_TX = "push2his/api/qt/stock/kline/get", "ifzq.gtimg.cn/newfqkline"
+# 同一后端的三个入口,一个不通换下一个
+TX_HOSTS = ("https://web.ifzq.gtimg.cn", "https://proxy.finance.qq.com/ifzqgtimg", "https://ifzq.gtimg.cn")
 
 
 def validate(rows: list[list]) -> tuple[list[list], list[str]]:
@@ -57,15 +59,28 @@ def src_eastmoney(digits, market, out_dir, bars, timeout, res):
 
 
 def src_tencent(digits, market, out_dir, bars, timeout, res):
-    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={tencent_code(digits, market)},day,,,{bars},qfq"
-    content = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://gu.qq.com/"}),
-                                     timeout=timeout).read()
-    raw = save_raw(out_dir, "tencent", EP_TX, content, "json")
-    d = json.loads(content).get("data", {}).get(tencent_code(digits, market), {})
-    kl = d.get("qfqday") or d.get("day") or []
-    if not kl:
-        raise ValueError("腾讯 K 线为空")
-    return [[k[0], k[1], k[2], k[3], k[4], k[5]] for k in kl], raw, "tencent", EP_TX  # date,open,close,high,low,vol
+    code, errors = tencent_code(digits, market), []
+    for host in TX_HOSTS:
+        url = f"{host}/appstock/app/newfqkline/get?param={code},day,,,{bars},qfq"
+        try:
+            content = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://gu.qq.com/"}),
+                                             timeout=timeout).read()
+            d = json.loads(content)["data"][code]
+            # 没有除权的股票只给 day,和前复权相同;qfqday 在就只认它,为空时拿 day 顶上就是把原价标成前复权
+            key = "qfqday" if "qfqday" in d else "day"
+            if key == "day" and any(len(k) > 6 and k[6] for k in d.get(key) or []):   # 第 7 个字段是除权记录
+                raise ValueError("有除权记录却没给 qfqday,不能把原价当前复权")
+            kl = [[k[0], k[1], k[2], k[3], k[4], k[5]] for k in d.get(key) or []]  # date,open,close,high,low,vol
+        except Exception as e:  # noqa: BLE001 — 换下一个入口
+            errors.append(f"{host.split('/')[2]}: {type(e).__name__} {str(e)[:60]}")
+            continue
+        if not kl:
+            errors.append(f"{host.split('/')[2]}: 空")
+            continue
+        raw = save_raw(out_dir, "tencent", EP_TX, content, "json")
+        res["extra"]["rows_path"] = f"data.{code}.{key}"     # calc 按它读原始文件
+        return kl, raw, "tencent", EP_TX
+    raise ValueError("腾讯 K 线三个入口都没取到 —— " + ";".join(errors))
 
 
 def main() -> None:

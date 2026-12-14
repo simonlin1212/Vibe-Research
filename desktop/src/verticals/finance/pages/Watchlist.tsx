@@ -159,7 +159,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
     const parts: string[] = [];
     if (added) parts.push(`已添加 ${added} 只`);
     if (picks.length > added) parts.push(`${picks.length - added} 只已在自选里`);
-    if (unsure.length) parts.push(`${unsure.length} 个需要你点选（见下方）`);
+    if (unsure.length) parts.push(`${unsure.length} 个还没加上（见下方）`);
     if (plan.rest.length) parts.push(`一次最多按名称查 ${BATCH_SEARCH_MAX} 个，剩下 ${plan.rest.length} 个留在输入框里，再点一次添加`);
     if (plan.skipped.length) parts.push(`跳过 ${plan.skipped.length} 段太长的文字`);
     if (offline) parts.push(`${offline}；能直接认出的代码已加上`);
@@ -268,7 +268,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
         )}
         {pending.length > 0 && (
           <div className="mt-3 space-y-1.5">
-            <p className="text-xs text-muted-foreground">下面这些没法唯一确定，点一下要加的那个：</p>
+            <p className="text-xs text-muted-foreground">下面这些还没加上：有候选的点一下要加的那只，没找到的换成代码或全名再试。</p>
             {pending.map((it) => {
               const code = codeFallback(it);
               return (

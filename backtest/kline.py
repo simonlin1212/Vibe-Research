@@ -1,6 +1,6 @@
 """个股 K 线的 **JSON 入口**：stdin 进 ``{symbol, period, adjust}``，stdout 出整段 K 线和均线。
 
-给个股研究页画图用，不需要模型。取数仍走本产品的注册表端点（腾讯 K 线 / 新浪复权因子 / Yahoo chart），
+给个股研究页画图用，不需要模型。取数仍走本产品的注册表端点（腾讯 K 线 / 同花顺 K 线 / 新浪复权因子 / Yahoo chart），
 代码规整、市场判定、同一只票的核对都复用 ``loader.py``，不另写一套。
 
 🔴 A 股复权用**新浪复权因子等比换算**，不用腾讯自带的 qfq：腾讯的前复权是逐次减去每股分红的等差口径，
@@ -8,7 +8,10 @@
    不为负时涨跌幅也被放大（茅台 2020 年初原始 1130、等差前复权 870.7）。
    ⇒ 取腾讯不复权价，再用新浪因子换算，换算公式就是取数层的 ``apply_adjust``，只有一份。
 🔴 成交量统一成「股」。腾讯 K 线科创板给股、其余给手 —— 按信封里证据写的单位换算，不按号段猜。
-🔴 北交所明说画不了：腾讯只给最新 1 根，baostock 不支持北交所，不拿一张空图冒充。
+🔴 北交所走同花顺（腾讯 K 线端点不支持北交所，baostock 也没有），复权同样按新浪因子换算。
+🔴 港美股 Yahoo 取不到时，**日线**换备用源：美股腾讯前复权（等比、含分红），港股同花顺不复权。
+   港股两家的前复权都是减去分红的等差口径，不用；备用源和 Yahoo 的复权口径不同，图上写明用的是哪个。
+   只有画图（``main``）用备用源；持仓体检、组合业绩按「拆股已调整、不含分红」算账，换了口径就会算错，取不到照样进缺口。
 🔴 只画 K 线、均线、成交量。不出买卖点、信号或任何「该不该买」的标记。
 
 用法::
@@ -51,7 +54,7 @@ FETCH_TIMEOUT = 60
 
 
 class KlineError(ValueError):
-    """业务上画不了（代码认不出、北交所、取数失败）—— 作为 ``ok: false`` 的原因原样给界面。"""
+    """业务上画不了（代码认不出、取数失败）—— 作为 ``ok: false`` 的原因原样给界面。"""
 
 
 def _num(v: Any, digits: int = 4) -> Optional[float]:
@@ -80,8 +83,8 @@ def _market_today(market: str) -> date:
 
 def _a_share(code: str, period: str, adjust: str, out_dir: Path) -> Dict[str, Any]:
     six, ex = bare(code), code.split(".")[-1]
-    if ex == "BJ":
-        raise KlineError("北交所暂时画不了 K 线：腾讯 K 线对北交所只返回最新一根，baostock 也不提供北交所")
+    # 腾讯 K 线端点不支持北交所，换同花顺；两个端点的行结构和「抽取后的序列文件」是同一套
+    endpoint, vendor = ("ths_kline", "同花顺 K 线") if ex == "BJ" else ("tx_kline", "腾讯 K 线")
     try:
         _, is_stock = _a_lookup(six)
     except LoaderError:
@@ -90,20 +93,23 @@ def _a_share(code: str, period: str, adjust: str, out_dir: Path) -> Dict[str, An
     today = _market_today("a_share")
     start = (today - timedelta(days=span)).isoformat() if span else A_SHARE_FIRST_DAY
     # 🔴 取**不复权**价，复权在下面用新浪因子做（原因见模块说明）
-    env = _run_fetch("tx_kline", code, {"period": period, "adjust": "", "start": start,
-                                        "end": today.isoformat()}, out_dir, sys.executable, FETCH_TIMEOUT)
-    _envelope_ok(env, "腾讯 K 线")
+    env = _run_fetch(endpoint, code, {"period": period, "adjust": "", "start": start,
+                                      "end": today.isoformat()}, out_dir, sys.executable, FETCH_TIMEOUT)
+    _envelope_ok(env, vendor)
     refs = [r for r in (env.get("extra") or {}).get("raw_files") or [] if Path(r).name.startswith("extracted_")]
     if not refs:
-        raise KlineError("腾讯 K 线信封里没有抽取后的序列文件")
+        raise KlineError(f"{vendor}信封里没有抽取后的序列文件")
     rows = (_read_raw(out_dir, refs[-1]).get("rows")) or []
     want = f"{ex.lower()}{six}"
     got = {str(r.get("code") or "") for r in rows}
     if got != {want}:
         raise KlineError(f"要的是 {want}，取回来的是 {sorted(got) or '空'} —— 不是同一只，已中止")
     if {str(r.get("adjust") or "") for r in rows} != {"none"}:
-        raise KlineError("腾讯 K 线返回的不是不复权价，无法再按复权因子换算")
+        raise KlineError(f"{vendor}返回的不是不复权价，无法再按复权因子换算")
     notes: List[str] = []
+    empty = (env.get("extra") or {}).get("windows_without_bars") or []
+    if empty:
+        notes.append(f"{'、'.join(empty)} 没有行情，多半是长期停牌或退市，请核对")
 
     unit = _volume_unit(env)
     scale = {"股": 1, "手": 100}.get(unit or "")
@@ -134,8 +140,8 @@ def _a_share(code: str, period: str, adjust: str, out_dir: Path) -> Dict[str, An
         else:
             # ETF / 指数：新浪对它们可能没有因子 —— 明说显示的是原始价，不当复权价
             adjust_label = "不复权（这只没有复权因子）"
-    return {"rows": rows, "volume_scale": scale, "source": "腾讯 K 线" + ("、新浪复权因子" if adjusted else ""),
-            "endpoint": "tx_kline", "fetched_at": env.get("fetched_at"), "adjust_label": adjust_label,
+    return {"rows": rows, "volume_scale": scale, "source": vendor + ("、新浪复权因子" if adjusted else ""),
+            "endpoint": endpoint, "fetched_at": env.get("fetched_at"), "adjust_label": adjust_label,
             "adjust": adjust if adjusted else "none", "notes": notes}
 
 
@@ -167,11 +173,46 @@ def _yahoo(code: str, market: str, period: str, adjust: str, out_dir: Path) -> D
         notes.append(f"有 {dropped} 根缺开高低收或价格不为正，已去掉")
     rows = [{"date": str(pd.Timestamp(ix).date()), **{k: r[k] for k in ("open", "high", "low", "close", "volume")}}
             for ix, r in df.iterrows()]
+    if not rows:
+        raise KlineError("Yahoo 返回了这只股票，但一根 K 线都没有")
     return {"rows": rows, "volume_scale": 1, "source": "Yahoo chart", "endpoint": "yahoo_kline",
             "fetched_at": env.get("fetched_at"), "adjust": "split", "adjust_label": "拆股已调整（不含分红）", "notes": notes}
 
 
-def build(req: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
+def _global_backup(code: str, market: str, out_dir: Path, why: str) -> Dict[str, Any]:
+    """Yahoo 取不到时的日线备用。两家的复权口径都和 Yahoo 不同，``adjust_label`` 和说明里写明，不冒充主源。"""
+    hk = market == "hk_equity"
+    endpoint, vendor, adjust = ("ths_global_kline", "同花顺 K 线", "") if hk else ("tx_global_kline", "腾讯 K 线", "qfq")
+    start = (_market_today(market) - timedelta(days=A_SHARE_DAY_SPAN_DAYS)).isoformat()
+    env = _run_fetch(endpoint, code if hk else bare(code), {"start": start, "adjust": adjust}, out_dir, sys.executable, FETCH_TIMEOUT)
+    _envelope_ok(env, vendor)
+    refs = [r for r in (env.get("extra") or {}).get("raw_files") or [] if Path(r).name.startswith("extracted_")]
+    if not refs:
+        raise KlineError(f"{vendor}信封里没有抽取后的序列文件")
+    payload = _read_raw(out_dir, refs[-1])
+    got = (payload.get("attrs") or {}).get("symbol")
+    if got != env.get("symbol") or (payload.get("attrs") or {}).get("adjust") != (adjust or "none"):
+        raise KlineError(f"{vendor}取回来的序列和要的对不上（{got or '空'}），已中止")
+    label = "不复权（备用源，拆股、分红前后价格是断开的）" if hk else "前复权（备用源，等比、含分红）"
+    return {"rows": payload.get("rows") or [], "volume_scale": 1, "source": vendor + "（备用）", "endpoint": endpoint, "fetched_at": env.get("fetched_at"),
+            "adjust": adjust or "none", "adjust_label": label, "notes": [f"Yahoo 这次没有取到（{why}），换了备用源，价格口径和平时不同"]}
+
+
+def _global(code: str, market: str, period: str, adjust: str, out_dir: Path, backup: bool) -> Dict[str, Any]:
+    try:
+        return _yahoo(code, market, period, adjust, out_dir)
+    except (LoaderError, KlineError) as exc:
+        if not backup or period != "day":     # 备用源只有日线；自己合成周线会和 Yahoo 的周期划分、复权对不上
+            raise
+        why = str(exc)
+    try:
+        return _global_backup(code, market, out_dir, why[:120])
+    except (LoaderError, KlineError) as exc:
+        raise KlineError(f"{why}；备用源也没有取到：{exc}") from exc
+
+
+def build(req: Dict[str, Any], out_dir: Path, *, backup: bool = False) -> Dict[str, Any]:
+    """backup=True：港美股 Yahoo 取不到时日线可以换备用源，**复权口径会变**。拿价格去算账的调用方不要开。"""
     raw = req.get("symbol")
     if not isinstance(raw, str) or not raw.strip() or len(raw) > 20:
         raise KlineError("请给一个代码，如 600519 / AAPL / 00700.HK")
@@ -187,7 +228,7 @@ def build(req: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
     except LoaderError as exc:
         raise KlineError(str(exc)) from exc
     try:
-        got = _a_share(code, period, adjust, out_dir) if market == "a_share" else _yahoo(code, market, period, adjust, out_dir)
+        got = _a_share(code, period, adjust, out_dir) if market == "a_share" else _global(code, market, period, adjust, out_dir, backup)
     except LoaderError as exc:
         raise KlineError(str(exc)) from exc
 
@@ -233,8 +274,8 @@ def build(req: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
 
 
 CATALOG = {
-    "description": "个股 K 线 + 收盘价均线（5/10/20/60）+ 成交量。A 股走腾讯不复权价再按新浪复权因子等比换算；"
-                   "港美股走 Yahoo（拆股已调整、不含分红）。不支持北交所。只给行情，不给买卖点。",
+    "description": "个股 K 线 + 收盘价均线（5/10/20/60）+ 成交量。A 股走腾讯（北交所走同花顺）不复权价再按新浪复权因子等比换算；"
+                   "港美股走 Yahoo（拆股已调整、不含分红），画图时取不到的日线换备用源并写明口径。只给行情，不给买卖点。",
     "parameters": {
         "symbol": "600519 / 600519.SH / AAPL / 00700.HK",
         "period": "day（近 5 年）/ week（近 10 年）/ month（全部）",
@@ -260,7 +301,7 @@ def main() -> None:
         return
     try:
         with tempfile.TemporaryDirectory(prefix="vra-kline-") as scratch:
-            result = build(req, Path(scratch))
+            result = build(req, Path(scratch), backup=req.get("charts") is True)
     except KlineError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return

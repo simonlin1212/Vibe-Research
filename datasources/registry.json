@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "_doc": "数据源端点注册表(方案 v2 §5 registry 的落地,JSON 供 Python / TS 双方读取)。每个端点:id(也是 fetch/<id>.json 的文件名)/ layer / market / source / compliance / module.function(legacy = 既有脚本)/ symbol_kind / mapper / stages(研究阶段计划:required|optional)/ enabled / auth_env。compliance:cn-public = 国内公开网页接口(仅限研究,许可待审);S/B/C = global-stock-data(v2.0.3)的条款分级。上游移植版本与漂移对账见 datasources/UPSTREAM.md。",
+  "_doc": "数据源端点注册表(方案 v2 §5 registry 的落地,JSON 供 Python / TS 双方读取)。每个端点:id(也是 fetch/<id>.json 的文件名)/ layer / market / source / compliance / module.function(legacy = 既有脚本)/ symbol_kind / mapper / stages(研究阶段计划:required|optional)/ enabled / auth_env。compliance:cn-public = 国内公开网页接口(仅限研究,许可待审);S/B/C = global-stock-data(v2.4.0)的条款分级。上游移植版本与漂移对账见 datasources/UPSTREAM.md。",
   "endpoints": [
     {
       "id": "fetch_profile",
@@ -370,7 +370,10 @@
       "title": "全市场龙虎榜",
       "layer": "3 信号",
       "function": "daily_dragon_tiger",
-      "args": { "trade_date": null, "min_net_buy": null },
+      "args": {
+        "trade_date": null,
+        "min_net_buy": null
+      },
       "mapper": "em_daily_dragon_tiger",
       "endpoint_label": "datacenter/RPT_DAILYBILLBOARD_DETAILSNEW 全市场"
     },
@@ -764,6 +767,33 @@
       "mapper": "ths_limit_up_pool",
       "endpoint_label": "data.10jqka/dataapi/limit_up/limit_up_pool",
       "cache_max_age_sec": 900
+    },
+    {
+      "id": "cls_limit_pool",
+      "title": "涨停 / 连板 / 炸板 / 跌停池备胎(财联社)",
+      "layer": "8 打板",
+      "market": [
+        "CN"
+      ],
+      "source": "cls",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "limit_pool_cls",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "limit_pool_cls_map",
+      "endpoint_label": "cls limit pool",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "kind": "up"
+      },
+      "notes": "东财涨停池不通时用;只有最近一个交易日;含 ST,所以会比东财多几只;kind=up / streak / broken / down。上游 a-stock-data「V3.11.0 新增备胎」"
     },
     {
       "market": [
@@ -1210,6 +1240,121 @@
       "notes": "东财数据中心 LPR 报表(已剔除混在其中的旧贷款基准利率行);2019-08 前为旧机制逐日 1 年期,5 年期 2019-08-20 起;单位 %。上游 a-stock-data §11"
     },
     {
+      "id": "nbs_data",
+      "title": "国家统计局月 / 季 / 年度数据(CPI / PPI / 工业 / 社零 / 投资 / 失业率 / M2 / 进出口 / GDP)",
+      "layer": "11 宏观",
+      "market": [
+        "CN"
+      ],
+      "source": "stats.gov.cn",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "nbs_data",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "nbs_data_map",
+      "endpoint_label": "nbs data",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "indicator": "cpi",
+        "start": null,
+        "end": null,
+        "freq": null
+      },
+      "notes": "indicator=cpi / ppi / industrial / retail / fixed_investment / unemployment / money_supply / trade / gdp / gdp_growth,或 nbs_catalog 查到的目录路径(须同时给 freq=month/quarter/year);CPI、PPI 是「上年同月=100」的指数。上游 a-stock-data §11.7"
+    },
+    {
+      "id": "nbs_catalog",
+      "title": "国家统计局数据目录(查 nbs_data 能取哪些指标)",
+      "layer": "11 宏观",
+      "market": [
+        "CN"
+      ],
+      "source": "stats.gov.cn",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "nbs_catalog",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "nbs_catalog_map",
+      "endpoint_label": "nbs catalog",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "path": [],
+        "freq": "month"
+      },
+      "notes": "path 传目录名列表,一级级往下看。上游 a-stock-data §11.7"
+    },
+    {
+      "id": "cny_central_parity",
+      "title": "人民币汇率中间价(外汇交易中心官方)",
+      "layer": "11 宏观",
+      "market": [
+        "CN"
+      ],
+      "source": "chinamoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "cny_central_parity",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "cny_central_parity_map",
+      "endpoint_label": "chinamoney ccpr",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "start": null,
+        "end": null,
+        "pairs": null
+      },
+      "notes": "pairs 缺省 USD / EUR / 100JPY / HKD,[\"ALL\"] 取全部 25 对;start 缺省近 90 天。上游 a-stock-data §11.8"
+    },
+    {
+      "id": "shibor_rates",
+      "title": "上海银行间同业拆放利率 Shibor(隔夜 ~ 1 年,2006-10 起)",
+      "layer": "11 宏观",
+      "market": [
+        "CN"
+      ],
+      "source": "chinamoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "shibor_rates",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "shibor_rates_map",
+      "endpoint_label": "chinamoney shibor",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "start": null,
+        "end": null
+      },
+      "notes": "单位 %;start 缺省近 90 天。上游 a-stock-data §11.8"
+    },
+    {
       "market": [
         "CN"
       ],
@@ -1231,6 +1376,85 @@
         "trade_date": null
       },
       "notes": "--args {\"trade_date\":\"YYYY-MM-DD\"},默认北京时间当天"
+    },
+    {
+      "id": "tdx_dragon_tiger",
+      "title": "个股龙虎榜席位备胎(通达信数据中心)",
+      "layer": "3 信号",
+      "market": [
+        "CN"
+      ],
+      "source": "tdx",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "dragon_tiger_tdx",
+      "symbol_kind": "cn6",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "dragon_tiger_tdx_map",
+      "endpoint_label": "tdx lhb",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "start": null,
+        "end": null
+      },
+      "notes": "东财龙虎榜不通时用;买卖营业部和金额(元);当日榜、三日榜分开给;start 缺省近 90 天。上游 a-stock-data「V3.11.0 新增备胎」"
+    },
+    {
+      "id": "tx_board_rank",
+      "title": "板块涨跌和资金流备胎(腾讯)",
+      "layer": "3 信号",
+      "market": [
+        "CN"
+      ],
+      "source": "tencent",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "board_rank_tencent",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "board_rank_tencent_map",
+      "endpoint_label": "tencent plate rank",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "kind": "industry"
+      },
+      "notes": "kind=industry / industry2 / concept / region;申万口径,和东财板块名称、成分都不同,不能直接对号。上游 a-stock-data「V3.11.0 新增备胎」"
+    },
+    {
+      "id": "tx_stock_boards",
+      "title": "个股所属板块备胎(腾讯)",
+      "layer": "3 信号",
+      "market": [
+        "CN"
+      ],
+      "source": "tencent",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "stock_boards_tencent",
+      "symbol_kind": "cn6",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "stock_boards_tencent_map",
+      "endpoint_label": "tencent stock plates",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "notes": "地域 / 行业 / 概念 + 板块当日涨跌;不含北交所。上游 a-stock-data「V3.11.0 新增备胎」"
     },
     {
       "market": [
@@ -1465,7 +1689,7 @@
         "trade_date": null
       },
       "pass_market": true,
-      "notes": "交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。⚠️ 上游上交所分支 2026-10-08 实测分页判断有误(2002 条分 2 页被当成不完整),上交所代码暂时报错,深交所正常。上游 a-stock-data §12 官方备胎"
+      "notes": "交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。上游 a-stock-data §12 官方备胎"
     },
     {
       "market": [
@@ -1497,7 +1721,7 @@
         "count": 320
       },
       "sample": "sz300308",
-      "notes": "代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;没有成交额(要成交额用 tdx_daily_package);不支持北交所。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2"
+      "notes": "代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;日周月带成交额(元)和换手率,分钟没有成交额;不支持北交所(用 ths_kline)。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2"
     },
     {
       "market": [
@@ -1549,7 +1773,7 @@
         "requests",
         "pandas"
       ],
-      "notes": "替代 2026-09 起失效的通达信逐笔;一页 70 笔逐页翻到底;15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4"
+      "notes": "替代 2026-09 起失效的通达信逐笔;一批 100 笔往前翻到第一笔,seq 是本次重新编的号(2026-11 换的新接口,旧接口已停);15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4"
     },
     {
       "market": [
@@ -1578,6 +1802,94 @@
       },
       "sample": "920982",
       "notes": "只接受北交所代码(920 / 4 / 8 开头);官网当前快照,trade_date 缺省 = 今天(交易日)或最近一个交易日,快照日期对不上时上游直接报错、不冒充别的日子;成交量是股。上游 a-stock-data §12 官方备胎"
+    },
+    {
+      "id": "tx_market_snapshot",
+      "title": "全市场实时快照(沪深北 A 股一次取全)",
+      "layer": "1 行情",
+      "market": [
+        "CN"
+      ],
+      "source": "tencent",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "market_snapshot",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "market_snapshot_map",
+      "endpoint_label": "tencent board rank",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "board": "all",
+        "codes": null
+      },
+      "notes": "价 / 涨跌幅 / 量额 / 换手 / 估值 / 市值 / 主力净流入;board=all / kcb / cyb / bj,codes 只留几只;盘中各行取价时刻最多差二三十秒;北交所没有主力净流入。上游 a-stock-data §1.8"
+    },
+    {
+      "id": "ths_kline",
+      "title": "同花顺 K 线(沪深北个股 / ETF / 可转债 / 指数,日周月 + 分钟,带成交额)",
+      "layer": "1 行情",
+      "market": [
+        "CN"
+      ],
+      "source": "ths",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "ths_kline",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "daily_bars_map",
+      "endpoint_label": "ths kline",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "920982",
+      "args": {
+        "period": "day",
+        "adjust": "",
+        "start": null,
+        "end": null
+      },
+      "notes": "北交所单只历史日线只有这里有;量统一是股(基金是份);period=day/week/month/m1/m5/m15/m30/m60;adjust=''(默认)/ qfq / hfq;start 缺省:日线近一年、分钟近 10 天;前复权是等差口径,早年可能变负会直接报错。上游 a-stock-data §1.9"
+    },
+    {
+      "id": "sse_daily_kline",
+      "title": "沪深日 K 官方备胎(上交所行情站,不复权,带成交额)",
+      "layer": "1 行情",
+      "market": [
+        "CN"
+      ],
+      "source": "sse",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "sse_daily_kline",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "daily_bars_map",
+      "endpoint_label": "sse dayk",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "600519",
+      "args": {
+        "start": null,
+        "end": null
+      },
+      "notes": "腾讯、baostock 日 K 的备胎;全历史、不复权;不含北交所;start 缺省近一年。上游 a-stock-data「V3.11.0 新增备胎」"
     },
     {
       "market": [
@@ -3578,6 +3890,121 @@
       "notes": "stock_code 给正股 6 位代码只留该公司转债;证据按发行规模取前 30,全表在 raw。上游 a-stock-data §15"
     },
     {
+      "id": "fund_list",
+      "title": "公募基金代码和简称(约 3 万只,可按关键词找)",
+      "layer": "23 公募基金",
+      "market": [
+        "CN"
+      ],
+      "source": "eastmoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "fund_list",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "fund_list_map",
+      "endpoint_label": "fund list",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "keyword": null
+      },
+      "cache_max_age_sec": 86400,
+      "notes": "keyword 传代码或简称里的词。上游 a-stock-data §16"
+    },
+    {
+      "id": "fund_nav",
+      "title": "公募基金历史净值(场外 / ETF / LOF / 货币)",
+      "layer": "23 公募基金",
+      "market": [
+        "CN"
+      ],
+      "source": "eastmoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "fund_nav",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "fund_nav_map",
+      "endpoint_label": "fund nav",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "110011",
+      "args": {
+        "start": null,
+        "end": null,
+        "limit": 200
+      },
+      "notes": "缺省最近 200 条;给 start / end 取整段(一页 20 条,一秒一页);货币基金给的是每万份收益和七日年化,不是净值。上游 a-stock-data §16"
+    },
+    {
+      "id": "fund_holdings",
+      "title": "公募基金季度前十大重仓股",
+      "layer": "23 公募基金",
+      "market": [
+        "CN"
+      ],
+      "source": "eastmoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "fund_holdings",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "fund_holdings_map",
+      "endpoint_label": "fund holdings",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "110011",
+      "args": {
+        "year": null
+      },
+      "notes": "year 缺省今年,没披露就取去年;只有定期报告的前十大。上游 a-stock-data §16"
+    },
+    {
+      "id": "fund_rank",
+      "title": "开放式基金历史涨幅榜",
+      "layer": "23 公募基金",
+      "market": [
+        "CN"
+      ],
+      "source": "eastmoney",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "fund_rank",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "fund_rank_map",
+      "endpoint_label": "fund rank",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "kind": "all",
+        "sort": "1y",
+        "limit": 100
+      },
+      "notes": "kind=all / stock / mixed / bond / index / qdii / fof;sort=1d 1w 1m 3m 6m 1y 2y 3y ytd since;客观公开榜单,只展示历史涨幅,不是推荐。上游 a-stock-data §16"
+    },
+    {
       "id": "em_turnover_rank",
       "title": "全市场成交额榜(沪深京 A 股)",
       "layer": "10 情绪",
@@ -3676,6 +4103,36 @@
       "endpoint_label": "腾讯指数日 K + 东财 push2his(北证50 / 成交额,成交额备源 baostock)",
       "notes": "上证 / 深成 / 创业板 / 沪深300 / 中证500 / 中证1000 / 科创50 / 北证50;按收盘价的固定算法,公式写在每条证据的 note。两市成交额 = 上证指数 + 深证综指。盘中最新一根没收完;传 end(某个交易日)只用那天及以前的日线。",
       "stages": {}
+    },
+    {
+      "id": "index_daily",
+      "title": "官方指数日线(中证 / 国证官网,含滚动市盈率)",
+      "layer": "19 指数",
+      "market": [
+        "CN"
+      ],
+      "source": "csindex+cnindex",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_defaults",
+      "function": "index_daily",
+      "symbol_kind": "raw",
+      "symbol_param": "index_code",
+      "mapper_module": "mappers_astock",
+      "mapper": "index_daily_map",
+      "endpoint_label": "index daily",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "000300",
+      "args": {
+        "start": null,
+        "end": null,
+        "provider": null
+      },
+      "notes": "399 / 980 开头走国证,其余走中证(可用 provider=csi / cni 指定);只有中证给滚动市盈率;国证当天数据更新晚;start 缺省近一年。上游 a-stock-data §12.5"
     },
     {
       "id": "em_market_margin",
@@ -4062,6 +4519,89 @@
       "sample": "600519"
     },
     {
+      "id": "etf_pcf",
+      "title": "ETF 申购赎回清单(一篮子成分 / 数量 / 现金替代)",
+      "layer": "4 资金筹码",
+      "market": [
+        "CN"
+      ],
+      "source": "exchange",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "etf_pcf",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "etf_pcf_map",
+      "endpoint_label": "exchange pcf",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "sample": "510300",
+      "args": {
+        "date": null
+      },
+      "notes": "沪市只有当前这一份;深市 2023-01 起可按 date 取;给 ETF 代码(510300 / 159919)。上游 a-stock-data §4.8"
+    },
+    {
+      "id": "tx_fund_flow",
+      "title": "个股资金流备胎(腾讯,近 50 日)",
+      "layer": "4 资金筹码",
+      "market": [
+        "CN"
+      ],
+      "source": "tencent",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "fund_flow_tencent",
+      "symbol_kind": "cn6",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "fund_flow_tencent_map",
+      "endpoint_label": "tencent fund flow",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "stock_only": false,
+      "args": {
+        "days": 50
+      },
+      "notes": "东财日级资金流不通时用;主力口径和东财不同,不能混着比;只有最近一天带四档;沪深个股和 ETF。上游 a-stock-data「V3.11.0 新增备胎」"
+    },
+    {
+      "id": "tdx_block_trade",
+      "title": "全市场大宗交易备胎(通达信数据中心,单日)",
+      "layer": "4 资金筹码",
+      "market": [
+        "CN"
+      ],
+      "source": "tdx",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "astock_ported",
+      "function": "block_trade_tdx",
+      "symbol_kind": "none",
+      "symbol_param": "code",
+      "mapper_module": "mappers_astock",
+      "mapper": "block_trade_tdx_map",
+      "endpoint_label": "tdx dzjy",
+      "libs": [
+        "requests",
+        "pandas"
+      ],
+      "args": {
+        "date": null
+      },
+      "notes": "东财大宗交易不通时用;date 缺省 = 最近有数据的一天;含买卖营业部。上游 a-stock-data「V3.11.0 新增备胎」"
+    },
+    {
       "id": "em_main_business",
       "title": "主营构成(按行业 / 产品 / 地区;收入 / 占比 / 毛利率)",
       "layer": "6 基础数据",
@@ -4128,6 +4668,744 @@
       },
       "cache_max_age_sec": 21600,
       "notes": "免 key 的 CSV 下载(不用要 key 的 API);只收单位核对过的 12 个系列(另有 GDP / M2SL / INDPRO / ICSA / T10Y2Y),版权受限的系列不收;默认取近 10 年;全序列存为提取 CSV,环比同比交给 calc"
+    },
+    {
+      "id": "tx_global_kline",
+      "title": "腾讯港美股日 K(Yahoo 的备用)",
+      "layer": "G2 K线",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "tencent",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "tx_global_kline",
+      "symbol_kind": "global",
+      "symbol_param": "symbol",
+      "mapper_module": "mappers_gstock",
+      "mapper": "global_kline_map",
+      "endpoint_label": "proxy.finance.qq.com fqkline",
+      "pass_market": true,
+      "args": {
+        "start": null,
+        "end": null,
+        "num": 250,
+        "adjust": ""
+      },
+      "sample": "0700.HK",
+      "notes": "不给 start 取最近 num 根;adjust=''(默认,不复权)/ qfq;港股 qfq 是等差口径,价格变负会报错;多数美股最早 2007-03。上游 global-stock-data §2.4"
+    },
+    {
+      "id": "ths_global_kline",
+      "title": "同花顺港美股 K 线(日线全历史 + 近 30 天分钟线,带成交额)",
+      "layer": "G2 K线",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "ths",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "ths_global_kline",
+      "symbol_kind": "global",
+      "symbol_param": "symbol",
+      "mapper_module": "mappers_gstock",
+      "mapper": "global_kline_map",
+      "endpoint_label": "quota-h.10jqka.com.cn",
+      "pass_market": true,
+      "args": {
+        "interval": "1d",
+        "start": null,
+        "end": null,
+        "num": 250,
+        "adjust": ""
+      },
+      "sample": "AAPL",
+      "notes": "interval=1d / 1m / 5m / 15m / 30m / 60m;复权只支持港股个股日线;不给 start 取最近 num 根。上游 global-stock-data §2.4"
+    },
+    {
+      "id": "tx_global_index",
+      "title": "腾讯港美股指数日 K(恒指 / 国企 / 恒生科技 / 标普 / 纳指 / 道指)",
+      "layer": "G2 K线",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "tencent",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "tx_global_index",
+      "symbol_kind": "raw",
+      "symbol_param": "symbol",
+      "mapper_module": "mappers_gstock",
+      "mapper": "index_kline_map",
+      "endpoint_label": "proxy.finance.qq.com fqkline",
+      "args": {
+        "start": null,
+        "end": null,
+        "num": 250
+      },
+      "sample": "^GSPC",
+      "notes": "代码 ^HSI / ^HSCE / HSTECH.HK / ^GSPC / ^IXIC / ^DJI;不给成交量(来源口径变过)。上游 global-stock-data §2.4"
+    },
+    {
+      "id": "sina_world_index",
+      "title": "新浪海外股指日线(富时 / DAX / CAC / 台湾加权 / 新加坡等 9 个)",
+      "layer": "G2 K线",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "sina",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "world_index_sina",
+      "symbol_kind": "raw",
+      "symbol_param": "symbol",
+      "mapper_module": "mappers_gstock",
+      "mapper": "index_kline_map",
+      "endpoint_label": "sina global futures/index daily",
+      "args": {
+        "num": 250
+      },
+      "sample": "^FTSE",
+      "notes": "^TWII / ^STI / ^FTSE / ^GDAXI / ^FCHI / FTSEMIB.MI / ^AEX / ^SSMI / ^GSPTSE;最多最近 1000 个交易日;个别日子停在盘中价,算收益率前要和别处核对。上游 global-stock-data §2.5"
+    },
+    {
+      "id": "bis_policy_rates",
+      "title": "各国央行政策利率(BIS 汇编)",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "bis",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "bis_policy_rates",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "policy_rates_map",
+      "endpoint_label": "stats.bis.org WS_CBPOL",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "areas": null,
+        "last": 1,
+        "start": null,
+        "end": null
+      },
+      "notes": "areas 用 ISO 两位代码,逗号分隔,XM = 欧元区;缺省 12 个主要经济体,ALL = 全部;比各国央行晚几天,停更的会标 partial。转载须注明来源 BIS。上游 global-stock-data §13.1"
+    },
+    {
+      "id": "ecb_key_rates",
+      "title": "欧洲央行三大政策利率(按调息日)",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "ecb",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "ecb_key_rates",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "ecb_key_rates_map",
+      "endpoint_label": "data-api.ecb.europa.eu FM",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "last": 5,
+        "start": null,
+        "end": null
+      },
+      "notes": "只在调息那天有记录。上游 global-stock-data §13.2"
+    },
+    {
+      "id": "ecb_fx",
+      "title": "欧元参考汇率",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "ecb",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "ecb_fx",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "ecb_fx_map",
+      "endpoint_label": "data-api.ecb.europa.eu EXR",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "currencies": null,
+        "last": 5,
+        "start": null,
+        "end": null
+      },
+      "notes": "1 欧元 = 多少外币,每个工作日一次;currencies 逗号分隔,缺省 USD / CNY / JPY / GBP / HKD / CHF。上游 global-stock-data §13.2"
+    },
+    {
+      "id": "ecb_yield_curve",
+      "title": "欧元区国债收益率曲线",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "ecb",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "ecb_yield_curve",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "ecb_yield_curve_map",
+      "endpoint_label": "data-api.ecb.europa.eu YC",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "curve": "AAA",
+        "last": 5,
+        "start": null,
+        "end": null
+      },
+      "notes": "curve=AAA(只含 AAA 评级国家)/ all。上游 global-stock-data §13.2"
+    },
+    {
+      "id": "gov_bond_yields",
+      "title": "各国国债收益率(日 / 英 / 德 / 加 / 瑞典 / 法 / 荷 / 挪 / 丹 / 芬)",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "mof+boe+bundesbank+boc+riksbank",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "gov_bond_yields",
+      "symbol_kind": "raw",
+      "symbol_param": "country",
+      "mapper_module": "mappers_gstock",
+      "mapper": "gov_bond_yields_map",
+      "endpoint_label": "official central banks",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "last": 20,
+        "start": null,
+        "end": null
+      },
+      "sample": "JP",
+      "notes": "代码写国家:JP / UK / DE 是官方可用数据(S 级),CA / SE / FR / NL / NO / DK / FI 来源转载自商业数据(C 级);瑞典央行那 6 国每分钟限 5 次,会慢。美国用 treasury_yield_curve。上游 global-stock-data §13.6"
+    },
+    {
+      "id": "nyfed_rates",
+      "title": "纽约联储参考利率(SOFR / EFFR / OBFR 等)",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US"
+      ],
+      "source": "nyfed",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "nyfed_rates",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "nyfed_rates_map",
+      "endpoint_label": "markets.newyorkfed.org rates",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "rate": "sofr",
+        "last": 20,
+        "start": null,
+        "end": null
+      },
+      "notes": "rate=sofr / effr / obfr / tgcr / bgcr / sofrai。上游 global-stock-data §13.3"
+    },
+    {
+      "id": "fed_release",
+      "title": "美联储 H.10 汇率 / H.6 货币存量",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US"
+      ],
+      "source": "federalreserve",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "fed_data",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "fed_release_map",
+      "endpoint_label": "federalreserve.gov datadownload",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "release": "H10",
+        "last": 10
+      },
+      "notes": "release=H10(每币种报价方向写在证据备注里)/ H6(单位十亿美元)。上游 global-stock-data §13.4"
+    },
+    {
+      "id": "us_fiscal_data",
+      "title": "美国联邦债务 / 国债平均利率(财政部)",
+      "layer": "G14 全球利率汇率",
+      "market": [
+        "US"
+      ],
+      "source": "fiscaldata",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "us_fiscal_data",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "us_fiscal_data_map",
+      "endpoint_label": "api.fiscaldata.treasury.gov",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "dataset": "debt",
+        "limit": 200
+      },
+      "notes": "dataset=debt(每日联邦债务)/ avg_rates(各类国债月末平均利率)。上游 global-stock-data §13.5"
+    },
+    {
+      "id": "bls_us_macro",
+      "title": "美国宏观指标(BLS:CPI / 核心 CPI / 非农 / 失业率 / 时薪 / PPI / 职位空缺等 23 个)",
+      "layer": "G12 宏观",
+      "market": [
+        "US"
+      ],
+      "source": "bls",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "bls_us_macro",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "us_macro_map",
+      "endpoint_label": "api.bls.gov v1",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "indicators": null,
+        "start_year": null,
+        "end_year": null
+      },
+      "notes": "免 key 接口同一网络每天只有 25 次;indicators 逗号分隔,缺省全部(只占一次);不给同比环比,要算走 calc;不带 SEC 联系方式。上游 global-stock-data §16.2"
+    },
+    {
+      "id": "us_jobless_claims",
+      "title": "美国每周初请 / 续请失业金(劳工部)",
+      "layer": "G12 宏观",
+      "market": [
+        "US"
+      ],
+      "source": "dol",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "us_jobless_claims",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "jobless_claims_map",
+      "endpoint_label": "oui.doleta.gov claims",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "start_year": null,
+        "end_year": null
+      },
+      "notes": "start_year 缺省去年。上游 global-stock-data §16.4"
+    },
+    {
+      "id": "inflation_nowcast",
+      "title": "通胀即时预测(克利夫兰联储,CPI / PCE 公布前的估计)",
+      "layer": "G12 宏观",
+      "market": [
+        "US"
+      ],
+      "source": "clevelandfed",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "inflation_nowcast",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "inflation_nowcast_map",
+      "endpoint_label": "clevelandfed.org inflation nowcasting",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "kind": "month",
+        "periods": 3,
+        "as_of": null
+      },
+      "notes": "kind=month 环比 / year 同比 / quarter 季度年化;回看过去要给 as_of=YYYY-MM-DD,只用当天及之前给出的数。上游 global-stock-data §17.3"
+    },
+    {
+      "id": "gdp_nowcast",
+      "title": "GDP 即时预测(纽约联储)",
+      "layer": "G12 宏观",
+      "market": [
+        "US"
+      ],
+      "source": "nyfed",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "gdp_nowcast",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "gdp_nowcast_map",
+      "endpoint_label": "newyorkfed.org nowcast",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "last": 4,
+        "history": false
+      },
+      "notes": "实际 GDP 环比折年率,每周五更新。上游 global-stock-data §17.3"
+    },
+    {
+      "id": "us_repo_market",
+      "title": "美国回购市场隔夜利率和成交额(OFR)",
+      "layer": "G15 美国资金面",
+      "market": [
+        "US"
+      ],
+      "source": "ofr",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "us_repo_market",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "us_repo_market_map",
+      "endpoint_label": "data.financialresearch.gov STFM",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "venue": "triparty",
+        "last": 20,
+        "start": null,
+        "end": null
+      },
+      "notes": "venue=triparty 三方回购 / dvp 交割对付款 / gcf 一般担保融资。上游 global-stock-data §17.1"
+    },
+    {
+      "id": "primary_dealer",
+      "title": "一级交易商净持仓(纽约联储,每周)",
+      "layer": "G15 美国资金面",
+      "market": [
+        "US"
+      ],
+      "source": "nyfed",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "primary_dealer",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "primary_dealer_map",
+      "endpoint_label": "markets.newyorkfed.org pd",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "item": "treasury",
+        "last": 12
+      },
+      "notes": "item=treasury / tbill / mbs / corporate / agency / muni / abs,或 PDPOS 开头的净持仓编号。上游 global-stock-data §17.1"
+    },
+    {
+      "id": "financial_stress",
+      "title": "金融压力指数(OFR)/ 金融条件指数(芝加哥联储)",
+      "layer": "G15 美国资金面",
+      "market": [
+        "US"
+      ],
+      "source": "ofr+chicagofed",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "financial_stress",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "financial_stress_map",
+      "endpoint_label": "financialresearch.gov fsi / chicagofed nfci",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "source": "ofr",
+        "last": 20,
+        "start": null,
+        "end": null
+      },
+      "notes": "source=ofr(S 级,工作日更新)/ chicago(C 级,每周)。上游 global-stock-data §17.2"
+    },
+    {
+      "id": "finra_short_interest",
+      "title": "FINRA 做空余额(每月两期)",
+      "layer": "G9 做空",
+      "market": [
+        "US"
+      ],
+      "source": "finra",
+      "compliance": "B",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "short_interest",
+      "symbol_kind": "us",
+      "symbol_param": "symbol",
+      "mapper_module": "mappers_gstock",
+      "mapper": "short_interest_map",
+      "endpoint_label": "cdn.finra.org equity otcmarket biweekly",
+      "args": {
+        "periods": 2
+      },
+      "sample": "AAPL",
+      "notes": "periods=最近几期(1–24),每期一个约 2.7MB 的全市场文件;和每日空头成交占比是两回事。上游 global-stock-data §9.2"
+    },
+    {
+      "id": "sec_fails_to_deliver",
+      "title": "SEC 交割失败(FTD,每半月)",
+      "layer": "G9 做空",
+      "market": [
+        "US"
+      ],
+      "source": "sec",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "sec_fails_to_deliver",
+      "symbol_kind": "us",
+      "symbol_param": "ticker",
+      "mapper_module": "mappers_gstock",
+      "mapper": "fails_to_deliver_map",
+      "endpoint_label": "sec.gov fails-to-deliver",
+      "auth_env": "VRA_SEC_CONTACT",
+      "args": {
+        "period": null
+      },
+      "sample": "GME",
+      "notes": "period 写 2026-11a / 2026-11b,缺省最新一期;累计余额,不能按天相加。上游 global-stock-data §9.3"
+    },
+    {
+      "id": "vix_term_structure",
+      "title": "VIX 期限结构(9 天 / 30 天 / 3 月 / 6 月 / 1 年)",
+      "layer": "G6 期权",
+      "market": [
+        "US"
+      ],
+      "source": "cboe",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "vix_term_structure",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "vix_term_map",
+      "endpoint_label": "cdn.cboe.com indices daily_prices",
+      "notes": "各期限指数的最新收盘;价差要算走 calc。上游 global-stock-data §6.3"
+    },
+    {
+      "id": "cboe_vol_index",
+      "title": "CBOE 波动率指数日线历史(VIX / VVIX / SKEW / OVX / GVZ 等)",
+      "layer": "G6 期权",
+      "market": [
+        "US"
+      ],
+      "source": "cboe",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "cboe_vol_index",
+      "symbol_kind": "raw",
+      "symbol_param": "index",
+      "mapper_module": "mappers_gstock",
+      "mapper": "vol_index_map",
+      "endpoint_label": "cdn.cboe.com indices daily_prices",
+      "args": {
+        "start": null,
+        "end": null
+      },
+      "sample": "VIX",
+      "notes": "start 缺省近一年。上游 global-stock-data §6.3"
+    },
+    {
+      "id": "sec_insider_trades",
+      "title": "SEC Form 4 内部人交易明细",
+      "layer": "G7 SEC",
+      "market": [
+        "US"
+      ],
+      "source": "sec",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "sec_insider_trades",
+      "symbol_kind": "us",
+      "symbol_param": "ticker",
+      "mapper_module": "mappers_gstock",
+      "mapper": "insider_trades_map",
+      "endpoint_label": "sec.gov Form 4 XML",
+      "auth_env": "VRA_SEC_CONTACT",
+      "args": {
+        "days": 90,
+        "max_filings": 30,
+        "codes": null
+      },
+      "sample": "AAPL",
+      "notes": "按申报日回看 days 天,从新到旧最多读 max_filings 份;codes 如 P,S 只看公开市场买卖。每份一次请求,约半分钟。上游 global-stock-data §10.3"
+    },
+    {
+      "id": "sec_13f_holdings",
+      "title": "SEC 13F 机构季末持仓",
+      "layer": "G7 SEC",
+      "market": [
+        "US"
+      ],
+      "source": "sec",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "sec_13f_holdings",
+      "symbol_kind": "raw",
+      "symbol_param": "cik",
+      "mapper_module": "mappers_gstock",
+      "mapper": "holdings_13f_map",
+      "endpoint_label": "sec.gov 13F-HR infotable",
+      "auth_env": "VRA_SEC_CONTACT",
+      "args": {
+        "period": null
+      },
+      "sample": "1067983",
+      "notes": "代码写机构 CIK(伯克希尔 1067983);period=季末日,缺省最新一季;季末后 45 天内才申报。上游 global-stock-data §10.4"
+    },
+    {
+      "id": "openfigi_map",
+      "title": "证券代码换算(CUSIP / ISIN / SEDOL → 股票代码)",
+      "layer": "G8 工具",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "openfigi",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "openfigi_map",
+      "symbol_kind": "raw",
+      "symbol_param": "values",
+      "mapper_module": "mappers_gstock",
+      "mapper": "openfigi_map",
+      "endpoint_label": "api.openfigi.com v3 mapping",
+      "args": {
+        "id_type": "TICKER",
+        "exchange": "US"
+      },
+      "sample": "AAPL",
+      "notes": "多个代码逗号分隔;id_type=CUSIP / ISIN / SEDOL / TICKER / FIGI;exchange 缺省 US,空串 = 全球每个上市地;免 key 每分钟 25 次。上游 global-stock-data §8.5"
+    },
+    {
+      "id": "tw_stock",
+      "title": "台股最新一日行情与估值(证交所 / 柜买中心官方)",
+      "layer": "G16 台股与能源航运",
+      "market": [
+        "TW"
+      ],
+      "source": "twse+tpex",
+      "compliance": "S",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "tw_stock",
+      "symbol_kind": "raw",
+      "symbol_param": "code",
+      "mapper_module": "mappers_gstock",
+      "mapper": "tw_stock_map",
+      "endpoint_label": "openapi.twse.com.tw / tpex.org.tw",
+      "sample": "2330",
+      "notes": "只有最新一日,自动分上市 / 上柜;新台币。上游 global-stock-data Layer 14"
+    },
+    {
+      "id": "eia_energy_prices",
+      "title": "原油 / 天然气现货日价(EIA)",
+      "layer": "G16 台股与能源航运",
+      "market": [
+        "US"
+      ],
+      "source": "eia",
+      "compliance": "B",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_defaults",
+      "function": "eia_energy_prices",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "energy_prices_map",
+      "endpoint_label": "eia.gov dnav hist_xls",
+      "cache_max_age_sec": 21600,
+      "args": {
+        "series": "WTI",
+        "start": null,
+        "end": null
+      },
+      "notes": "series=WTI / BRENT(美元/桶)/ HENRY_HUB(美元/百万英热);start 缺省近一年;EIA 转载自路孚特。上游 global-stock-data §15.1"
+    },
+    {
+      "id": "chokepoint_transits",
+      "title": "航运要道每日通过船数与载货量估算(IMF PortWatch)",
+      "layer": "G16 台股与能源航运",
+      "market": [
+        "US",
+        "HK"
+      ],
+      "source": "portwatch",
+      "compliance": "C",
+      "stages": {},
+      "enabled": true,
+      "module": "gstock_ported",
+      "function": "chokepoint_transits",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_gstock",
+      "mapper": "chokepoint_transits_map",
+      "endpoint_label": "portwatch.imf.org",
+      "cache_max_age_sec": 86400,
+      "args": {
+        "name": "hormuz",
+        "last": 30,
+        "start": null,
+        "end": null
+      },
+      "notes": "name=suez / panama / hormuz / bab_el_mandeb / malacca / cape_of_good_hope 等 28 条;约晚一周更新。上游 global-stock-data §15.2"
     }
   ]
 }

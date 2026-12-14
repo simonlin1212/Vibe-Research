@@ -24,7 +24,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backtest.stdio_utf8 import force_utf8_stdio
 
@@ -44,9 +44,56 @@ HK_MKT = "116"
 
 _US_TICKER = re.compile(r"^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4})?$")
 
+#: 行情软件、雪球复制出来的「名称+代码」里的代码段。光秃秃的 2、7 开头 6 位数多半是日期或申购代码，不认
+_PASTED_CODE = re.compile(
+    r"(?:^|[^A-Za-z0-9.])"
+    r"((?:sh|sz|bj)[0-9]{6}|(?![27])[0-9]{6}(?:\.(?:sh|sz|bj))?|[0-9]{1,5}\.hk|hk[:.]?[0-9]{1,5})"
+    r"(?![A-Za-z0-9]|\.[0-9])", re.I | re.A)
+_PASTED_HK = re.compile(r"\(([0-9]{5})\)")
+#: 写明了交易所的指数代码（上证 SH000001、深证成指 399001.SZ）：去掉前后缀就撞上同号股票，SH000001 会变成平安银行
+_INDEX_CODE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sh000[0-9]{3}|sz399[0-9]{3}|000[0-9]{3}\.sh|399[0-9]{3}\.sz)(?![A-Za-z0-9])", re.I | re.A)
+_HALF_WIDTH = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+_HALF_WIDTH[0x3000] = 0x20
+
 
 class SearchError(ValueError):
     """入参不对，或接口不通（错误文字会原样显示在搜索框下面）。"""
+
+
+def half_width(text: str) -> str:
+    """全角字母、数字、括号换成半角（手机中文输入法常打出 ６００５１９）。前端 halfWidth 同一套规则。"""
+    return text.translate(_HALF_WIDTH).strip()
+
+
+def _name_key(name: str) -> str:
+    return re.sub(r"[^一-鿿A-Z0-9]", "", half_width(name).upper())
+
+
+def split_pasted(text: str) -> Optional[Tuple[str, str]]:
+    """「贵州茅台(600519)」「$贵州茅台(SH600519)$」→ ("贵州茅台", "600519")。
+
+    要恰好一个代码、外加中文名称才算；其余返回 None，按普通搜索词处理。
+    """
+    found = list(_PASTED_CODE.finditer(text)) + list(_PASTED_HK.finditer(text))
+    codes = {c for c in (normalize_code(m.group(1)) for m in found) if c}
+    name = text
+    for m in found:
+        name = name.replace(m.group(1), " ")
+    if len(codes) != 1 or not re.search(r"[一-鿿]{2}", name):
+        return None
+    return _name_key(name), codes.pop()
+
+
+def search_term(text: str) -> str:
+    """真正拿去搜的词：东财只认不带市场前后缀的代码，SH600519、00700.HK、BJ430047 一律返回空。"""
+    pasted = split_pasted(text)
+    if pasted:
+        return pasted[1].split(".")[0]
+    code = normalize_code(text)
+    if code and re.fullmatch(r"(?:sh|sz|bj|hk[:.]?)[0-9]+|[0-9]+\.(?:sh|sz|bj|hk)", text, re.I | re.A):
+        return code.split(".")[0]
+    return text
 
 
 def normalize_code(text: str) -> Optional[str]:
@@ -54,13 +101,13 @@ def normalize_code(text: str) -> Optional[str]:
     raw = text.strip()
     if not raw:
         return None
-    m = re.match(r"^(?:sh|sz|bj)(\d{6})$", raw, re.I) or re.match(r"^(\d{6})\.(?:sh|sz|bj)$", raw, re.I)
+    m = re.match(r"^(?:sh|sz|bj)([0-9]{6})$", raw, re.I) or re.match(r"^([0-9]{6})\.(?:sh|sz|bj)$", raw, re.I)
     if m:
         return m.group(1)
-    if re.fullmatch(r"\d{6}", raw):
+    if re.fullmatch(r"[0-9]{6}", raw):   # \d 会连全角数字一起认，返回前端不收的「６００５１９」
         return raw
-    m = re.match(r"^hk[:.]?(\d{1,5})$", raw, re.I) or re.match(r"^(\d{1,5})\.hk$", raw, re.I)
-    digits = m.group(1) if m else (raw if re.fullmatch(r"\d{1,5}", raw) else None)
+    m = re.match(r"^hk[:.]?([0-9]{1,5})$", raw, re.I) or re.match(r"^([0-9]{1,5})\.hk$", raw, re.I)
+    digits = m.group(1) if m else (raw if re.fullmatch(r"[0-9]{1,5}", raw) else None)
     if digits:
         return f"{digits.zfill(5)}.HK"
     m = re.match(r"^us([A-Z][A-Za-z0-9]{0,9}(?:[.-][A-Za-z0-9]{1,4})?)$", raw) or \
@@ -136,8 +183,9 @@ def resolve(query: str, matches: List[Dict[str, Any]]) -> Dict[str, Any]:
             return {"pick": hits[0], "reason": why}
         if len(hits) > 1:
             return {"pick": None, "reason": f"{why}的有 {len(hits)} 个，请选一个", "matches": hits}
-    if not matches and code is not None and not re.fullmatch(r"[A-Z]+", code):
-        # 搜索索引里偶尔没有（如 BRK.B），但长得明确就是代码（6 位数字 / 港股 / 带股份类别的美股），按原样用
+    if not matches and code is not None and not re.fullmatch(r"[A-Z]+|[48][0-9]{5}", code):
+        # 搜索索引里偶尔没有（如 BRK.B），但长得明确就是代码（6 位数字 / 港股 / 带股份类别的美股），按原样用。
+        # 4、8 开头的北交所老代码除外：早已停用，查不到新代码就是没有，交给用户确认
         market = "HK" if code.endswith(".HK") else "CN" if re.fullmatch(r"\d{6}", code) else "US"
         return {"pick": {"symbol": code, "name": "", "market": market, "kind": "", "board": "", "pinyin": ""},
                 "reason": "搜索里没有，按代码原样使用，请核对"}
@@ -151,6 +199,35 @@ def resolve(query: str, matches: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"pick": None, "reason": f"有 {len(matches)} 个可能，请选一个"}
 
 
+def resolve_pasted(name: str, code: str, matches: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """粘贴的是「名称+代码」：查出来的名称也对得上才替用户选。
+
+    「上证指数(000001)」是指数，同一个代码在股票里是平安银行，只看代码就会加错。
+    """
+    hits = [m for m in matches if m["symbol"] == code] or \
+        [m for m in matches if code[:1] in "48" and m["symbol"].startswith("92")]   # 北交所老代码已换号
+    if len(hits) == 1:
+        found = _name_key(hits[0]["name"])
+        if found in name or name in found:
+            moved = hits[0]["symbol"] != code
+            return {"pick": hits[0], "reason": f"代码已变更：{code} → {hits[0]['symbol']}" if moved else "代码一致"}
+        # 不列成候选：粘贴的是指数时，点一下就加成了同号的股票
+        return {"pick": None, "reason": f"名称和代码对不上，{code} 是{hits[0]['name']}；要加这只请单独输入代码", "matches": [], "code": None}
+    return {"pick": None, "reason": "没找到", "matches": [], "code": None}
+
+
+def _find(text: str, limit: int) -> Dict[str, Any]:
+    """搜一个词并判断能不能替用户选定。"""
+    if _INDEX_CODE.search(text):
+        return {"pick": None, "reason": "这是指数代码，这里只支持股票和场内基金", "matches": [], "code": None}
+    term, pasted = search_term(text), split_pasted(text)
+    matches = search(term, limit)
+    # code：这段文字如果当代码理解是什么（纯字母没搜到时，界面可以让用户确认「就按美股代码加」）
+    # resolve 收窄了候选时，它给的 matches 覆盖前面的完整列表
+    return {"code": normalize_code(term), "matches": matches,
+            **(resolve_pasted(*pasted, matches) if pasted else resolve(term, matches))}
+
+
 def build(req: Dict[str, Any]) -> Dict[str, Any]:
     if "queries" in req:
         qs = req["queries"]
@@ -161,16 +238,18 @@ def build(req: Dict[str, Any]) -> Dict[str, Any]:
         items = []
         for raw in qs:
             q = _clean_query(raw)
-            matches = search(q, DEFAULT_LIMIT)
-            # code：这段文字如果当代码理解是什么（纯字母没搜到时，界面可以让用户确认「就按美股代码加」）
-            # resolve 收窄了候选时，它给的 matches 覆盖前面的完整列表
-            items.append({"query": q, "code": normalize_code(q), "matches": matches, **resolve(q, matches)})
+            items.append({"query": q, **_find(half_width(q), DEFAULT_LIMIT)})
         return {"items": items, "source": "东财搜索联想"}
     q = _clean_query(req.get("query"))
     limit = req.get("limit", DEFAULT_LIMIT)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         raise SearchError(f"limit 要是 1 到 {MAX_LIMIT} 的整数")
-    return {"query": q, "matches": search(q, limit), "source": "东财搜索联想"}
+    text = half_width(q)
+    if split_pasted(text) or _INDEX_CODE.search(text):
+        # 搜索框按回车就选第一个，所以名称对不上的不能列出来
+        pick = _find(text, limit)["pick"]
+        return {"query": q, "matches": [pick] if pick else [], "source": "东财搜索联想"}
+    return {"query": q, "matches": search(search_term(text), limit), "source": "东财搜索联想"}
 
 
 CATALOG = {

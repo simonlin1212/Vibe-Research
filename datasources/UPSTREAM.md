@@ -8,8 +8,8 @@
 
 | 上游 | 移植自 | 上次核对 | 上游当时最新 | 结论 |
 |---|---|---|---|---|
-| [a-stock-data](https://github.com/simonlin1212/a-stock-data) | **v3.7.0**(既有端点)+ **v3.10.1**(新端点,生成) | 2026-10-08 | v3.10.1(`8f6a6a5`) | v3.8.0–v3.10.1 新增的 33 个入口已移植,见 ④ |
-| [global-stock-data](https://github.com/simonlin1212/global-stock-data) | **v2.0.3** | 2026-10-08 | v2.0.3 | 发布版本未变(最新 Release 仍是 2026-07-26 的 v2.0.3);沿用既有移植,不声称全部端点重新实连 |
+| [a-stock-data](https://github.com/simonlin1212/a-stock-data) | **v3.7.0**(既有端点)+ **v3.11.1**(新端点,生成) | 2026-12-14 | v3.11.1 | v3.8.0–v3.10.1 新增的 33 个入口见 ④;v3.11.0 新增的 19 个见 ⑥ |
+| [global-stock-data](https://github.com/simonlin1212/global-stock-data) | **v2.0.3**(既有端点)+ **v2.4.0**(新端点,生成) | 2026-12-14 | v2.4.0(`e4f8fbc`) | v2.1–v2.4 新增的 29 个入口已移植,见 ⑥ |
 | [investment-news](https://github.com/simonlin1212/investment-news) | 源清单(`sources.json`) | 2026-09-07 | v1.0.3 | 发布版本未变；抓取器修复适用性见 ② |
 
 > **2026-10-10 删掉 8 个和在用源重复的端点**(注册表 179 → 171):港美股报价 `tx_us_quote` `sina_us_quote` `tx_hk_quote` `sina_hk_quote` `em_global_quote`
@@ -17,6 +17,34 @@
 > `szse_trading_calendar`(交易日历用 `fetch_trade_calendar`)。对账时**不要按上游清单重新登记**这几个;
 > `sina_research_reports` / `trading_calendar` 仍由生成脚本照原样留在 `astock_ported.py` 里(后者被默认日期内部使用)。
 > 同日又删了默认停用的通达信 K 线 / 五档 / 逐笔 `tdx_bars` `tdx_quotes` `tdx_transaction`(注册表 171 → 168,全部可用);上游仍留档,同样别重新登记。
+
+## ⑥ a-stock-data v3.11.0 / v3.11.1 与 global-stock-data v2.1–v2.4.0 新端点(2026-12-14)
+
+**A 股 19 个**(同 ④ 的做法,重跑 `port_astock.py` 生成):行情 `tx_market_snapshot` `ths_kline` `sse_daily_kline`;信号 `tdx_dragon_tiger` `tx_board_rank` `tx_stock_boards`;
+资金 `etf_pcf` `tx_fund_flow` `tdx_block_trade`;打板 `cls_limit_pool`;宏观 `nbs_data` `nbs_catalog` `cny_central_parity` `shibor_rates`;指数 `index_daily`;
+新的一层「23 公募基金」`fund_list` `fund_nav` `fund_holdings` `fund_rank`。④ 里记的 `margin_backup` 沪市报错,上游 v3.11.0 已修。
+**v3.11.1**:`tx_kline` 的日周月线换到腾讯新接口 `newfqkline`(旧接口后复权最新一根会错),多了成交额和换手率。
+本仓库自己的 `fetch_kline.py` 也跟着换,并从只认一个入口改成三个入口轮流试(旧接口在 `web.ifzq.gtimg.cn` 已返回 501)。
+
+**海外 29 个**:上游没有标记块,`datasources/port_gstock.py <global-stock-data 的 SKILL.md>` 按「哪个代码块定义了这个函数」取,拼成 `sources/gstock_ported.py`(勿手改)。
+默认值在 `gstock_defaults.py`,证据在 `mappers_gstock.py`(整表落 `extracted_` 文件,和 ④ 同一套)。漏带常量时生成这一步就报错。
+K 线 `tx_global_kline` `ths_global_kline` `tx_global_index` `sina_world_index`;期权 `vix_term_structure` `cboe_vol_index`;SEC `sec_insider_trades` `sec_13f_holdings`;
+做空 `finra_short_interest` `sec_fails_to_deliver`;工具 `openfigi_map`;宏观 `bls_us_macro` `us_jobless_claims` `inflation_nowcast` `gdp_nowcast`;
+新的三层:全球利率汇率 `bis_policy_rates` `ecb_key_rates` `ecb_fx` `ecb_yield_curve` `gov_bond_yields` `nyfed_rates` `fed_release` `us_fiscal_data`、
+美国资金面 `us_repo_market` `primary_dealer` `financial_stress`、台股与能源航运 `tw_stock` `eia_energy_prices` `chokepoint_transits`。
+
+全部 `stages: {}`,**不进六阶段研究计划**,按需调用。2026-12-14 逐个经 `health.py --only` 实取,没有失败;`bis_policy_rates` 因印度那条停在 10 月记 partial,是设计如此。
+
+**有意没接的**(对账时别当成漏了):
+
+- `bls_release_calendar`:BLS 官网要收到访问者的姓名邮箱才给,而「接入 AI」页写明联系方式只发给 SEC。生成脚本也把上游「给 bls.gov 带联系方式」那一处改掉了;BLS 的数据接口不带也能用。
+- `energy_inventories`:EIA 原油库存表 2026-12-14 对程序访问返回 403,没法验证。
+- `us_macro_latest`(同比环比)、VIX 期限价差、13F 权重、内部人买卖合计:派生量,留给 calc。
+- `tw_market`(全市场表)、`ecb_series` / `ofr_series`(任意序列)、财政部拍卖和汇率表:单位随序列变,没有逐个核对。
+- a-stock-data 的停复牌:产品已有 `em_suspensions`。
+
+**个股 K 线图**:北交所改走 `ths_kline`(`tx_kline` 不支持北交所:腾讯的北交所成交额和同花顺对不上),复权照旧按新浪因子换算;「财报前瞻与复盘」的北交所日 K 也取它(前复权,和沪深用的腾讯前复权同一口径);港美股 Yahoo 取不到时日线换 `tx_global_kline`(美股,前复权、含分红)或
+`ths_global_kline`(港股,不复权),图下写明。备用源只给画图用,持仓体检、组合业绩、回测、指标仍只认 Yahoo:它们按「拆股已调整、不含分红」算账,换了口径会算错。
 
 ## ⑤ 产品自己接的端点(不来自上游,v2.1.0)
 

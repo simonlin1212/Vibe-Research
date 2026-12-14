@@ -5,7 +5,7 @@ import test from "node:test";
 import { normalizeMarketSymbol } from "../src/verticals/finance/lib/marketSymbol.ts";
 import {
   BATCH_SEARCH_MAX, codeFallback, collectPicks, directCode, liveMatches, matchTag, offlineItems, parseBatch, parseSearch, planBatch,
-  splitTokens, type BatchItem, type SymbolMatch,
+  halfWidth, splitTokens, type BatchItem, type SymbolMatch,
 } from "../src/verticals/finance/lib/symbolSearch.ts";
 
 const src = (p: string) => readFileSync(new URL(`../src/verticals/finance/${p}`, import.meta.url), "utf8");
@@ -68,6 +68,14 @@ test("代码规范化与 Python 的 normalize_code 同一张表", () => {
   for (const [text, want] of rows) assert.equal(normalizeMarketSymbol(text), want, text);
 });
 
+test("planBatch：表格里相邻两列都是代码时不拼在一起，前一只不能漏", () => {
+  const p = planBatch("600519\t（ SH000001 ）\t000858\n00700.HK (09988.HK)");
+  assert.deepEqual(p.direct, ["600519", "000858", "00700.HK"]);
+  assert.deepEqual(p.search, ["(SH000001)", "(09988.HK)"]);
+  // 名称和代码照旧拼，哪个在前都要核对
+  assert.deepEqual(planBatch("000001 ( 上证指数 )\t上证指数 (000001)"), { direct: [], search: ["000001(上证指数)", "上证指数(000001)"], rest: [], skipped: [] });
+});
+
 test("planBatch：代码本地加、其余去搜、超出 30 个退回、太长的跳过", () => {
   const p = planBatch("600519 茅台 AAPL 600519 sh600519 430047 " + "很".repeat(31));
   assert.deepEqual(p.direct, ["600519"]);
@@ -79,6 +87,26 @@ test("planBatch：代码本地加、其余去搜、超出 30 个退回、太长�
   const q = planBatch(many.join(","));
   assert.equal(q.search.length, BATCH_SEARCH_MAX);
   assert.deepEqual(q.rest, many.slice(BATCH_SEARCH_MAX));
+});
+
+test("vibe-astock #35：全角数字直接认；「名称+代码」交给后端核对名称，不在前端加", () => {
+  assert.equal(halfWidth("　（ＳＨ６００５１９）　"), "(SH600519)");
+  const p = planBatch("６００５１９ 五粮液（000858） $宁德时代(SZ300750)$，上证指数(SH000001)；００７００．ＨＫ ６００５１９");
+  assert.deepEqual(p.direct, ["600519", "00700.HK"]);
+  assert.deepEqual(p.search, ["五粮液(000858)", "$宁德时代(SZ300750)$", "上证指数(SH000001)"]);
+});
+
+test("括号前后带空格的「名称（ 代码 ）」也整个交给后端核对，不拆出裸代码", () => {
+  const p = planBatch("上证指数（　０００００１　） 贵州茅台 (600519)\n600036\n五粮液( 000858 )");
+  assert.deepEqual(p.direct, ["600036"]);
+  assert.deepEqual(p.search, ["上证指数(000001)", "贵州茅台(600519)", "五粮液(000858)"]);
+});
+
+test("从表格复制的「上证指数 SH000001」不会加成平安银行", () => {
+  const p = planBatch("上证指数\tSH000001\n深证成指 399001.SZ\n平安银行 SZ000001");
+  assert.deepEqual(p.direct, ["000001"], "只有写明深市的那个是股票");
+  assert.deepEqual(p.search, ["上证指数", "SH000001", "深证成指", "399001.SZ", "平安银行"]);
+  assert.deepEqual(offlineItems(["SH000001", "600519"], "不通").map((i) => i.code), [null, "600519"]);
 });
 
 test("collectPicks：选中的并入、交代换号和原样使用、其余待点选", () => {

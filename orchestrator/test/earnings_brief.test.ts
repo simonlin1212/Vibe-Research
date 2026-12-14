@@ -104,7 +104,7 @@ if ep=='earnings_forecast':
 if ep in ('fetch_estimates','fetch_financials'):
   evs=cfg['est' if ep=='fetch_estimates' else 'fin']
   done({'status':'ok','evidence':evs})
-if ep=='tx_kline':
+if ep in ('tx_kline','ths_kline'):
   rows=cfg.get('klines',{}).get(sym,[])
   if not rows: done({'status':'failed','reason':'腾讯 K 线返回 0 根','evidence':[]})
   ref='raw/extracted_tencent_tencent_kline_%s_%d.json'%(sym,n)
@@ -255,7 +255,7 @@ test("A 股:没有业绩预告就不取季报;预约日已过还没披露要写�
   } finally { cleanup(ctx); }
 });
 
-test("A 股:取不到的照实写进缺口,不编数;北交所不取日 K;发了财报但日 K 还没到 → 反应待定", async () => {
+test("A 股:取不到的照实写进缺口,不编数;北交所的日 K 取同花顺;发了财报但日 K 还没到 → 反应待定", async () => {
   const ctx = fakeCtx();
   try {
     ctx.setCfg({ ...CN_CFG, fail: ["next_disclosure", "fetch_estimates"] });
@@ -269,11 +269,30 @@ test("A 股:取不到的照实写进缺口,不编数;北交所不取日 K;发了
       b.setCfg({ ...CN_CFG, klines: {} });
       const rb = await run(b, { symbol: "920001" }, CN_NOW);
       assert.ok(!b.calls().some((c) => c.ep === "tx_kline"), "北交所不取腾讯日 K");
-      assert.deepEqual(rb.gaps, ["北交所:腾讯日 K 不支持,财报后的涨跌没算"]);
+      assert.deepEqual(b.calls().find((c) => c.ep === "ths_kline")?.args, { adjust: "qfq", start: "2024-09-28" });
+      assert.deepEqual(rb.gaps, ["日 K没取到(腾讯 K 线返回 0 根)"]);
       assert.equal(rb.reaction, null);
       assert.ok(rb.history.length === 5 && rb.history.every((h) => h.move === null && h.reaction_day === null));
       assert.equal(rb.history[0]!.surprise?.display, "18.18%", "偏差照算");
     } finally { cleanup(b); }
+
+    const b1 = fakeCtx();
+    try {
+      b1.setCfg({ ...CN_CFG, klines: { "920001": CN_CFG.klines["600519"]!.slice(-1) } });
+      const rb = await run(b1, { symbol: "920001" }, CN_NOW);
+      assert.deepEqual([rb.reaction, rb.gaps], [null, ["日 K 只有 1 根,财报后的涨跌没算"]], "取到了但不够算,要说明");
+    } finally { cleanup(b1); }
+
+    const b2 = fakeCtx(), ctx2 = fakeCtx();
+    ctx2.setCfg(CN_CFG);
+    try {
+      b2.setCfg({ ...CN_CFG, klines: { "920001": CN_CFG.klines["600519"] } });
+      const want = await run(ctx2, { symbol: "600519" }, CN_NOW), rb = await run(b2, { symbol: "920001" }, CN_NOW);
+      assert.ok(want.history.some((h) => h.move !== null));
+      assert.deepEqual(rb.history.map((h) => [h.reaction_day, h.move?.display]), want.history.map((h) => [h.reaction_day, h.move?.display]), "同样的价格,涨跌和沪深算得一样");
+      assert.deepEqual(rb.gaps, []);
+      assert.ok(rb.sources.includes("同花顺前复权日 K") && !rb.sources.includes("腾讯前复权日 K"));
+    } finally { cleanup(b2); cleanup(ctx2); }
 
     const p = fakeCtx();
     try {

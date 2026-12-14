@@ -141,6 +141,7 @@ def main() -> None:
             ctx["raws"] = cap.raws
             mapped = mapper(result, ctx)  # mapper 也在 capture 内:extracted() / record_raw() 仍能落盘
         res["extra"]["raw_binding"] = "single" if len(cap.raws) <= 1 else "per_row_or_last"  # 多请求端点:行级证据带各自 raw,其余默认最后一次响应
+        res["market"] = mapped.get("market") or res["market"]   # 一个端点管几个市场时由 mapper 定,和证据一致
         res["evidence"].extend(mapped.get("evidence", []))
         res["extra"].update(mapped.get("extra", {}))
         res["missing"].extend(mapped.get("missing", []))

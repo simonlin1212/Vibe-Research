@@ -24,7 +24,10 @@ TARGET = os.path.join(os.path.dirname(HERE), ".agents", "skills", "data-access",
 MARKERS = ["v39-helpers", "v39-tencent-kline", "v39-tdx-package", "v310-tencent-ticks", "v39-sina-reports",
            "v39-etf-shares", "v39-wscn-lives", "v39-cctv-news", "v39-st-list", "v39-sse-e", "v39-chinabond",
            "v39-repo-fixing", "v39-lpr", "v39-macro-calendar", "official-data-core", "v39-futures", "v39-events",
-           "v39-cb", "official-data-backups"]
+           "v39-cb", "official-data-backups",
+           # v3.11.0;v311-suspension 不移植:产品已有 em_suspensions(同一张东财停复牌表)
+           "v311-market-snapshot", "v311-ths-kline", "v311-etf-pcf", "v311-nbs", "v311-chinamoney", "v311-index-daily",
+           "v311-fund", "v311-backups"]
 # 没有标记、但上面各块要用的前置定义(市场前缀 / 代码归一化),按「定义了谁」定位代码块
 PREREQ_DEFS = ["get_prefix", "norm_ticker"]
 
@@ -39,7 +42,8 @@ SUBS = [
 
 HEADER = '''"""a-stock-data v{version}({commit})新端点原样移植:v3.8.0 官方数据(指数 / 交易日历 / 两融与北交所备胎)
 + v3.9.0 / v3.10.x(腾讯 K 线与逐笔、通达信盘后包、新浪研报、ETF 份额、华尔街见闻、新闻联播、ST 名单、
-上证e互动、中债曲线、回购定盘、LPR、宏观日历、期货与大宗、事件驱动、可转债)。
+上证e互动、中债曲线、回购定盘、LPR、宏观日历、期货与大宗、事件驱动、可转债)
++ v3.11.1(全市场快照、同花顺 K 线、ETF 申赎清单、统计局、中间价与 Shibor、官方指数日线、公募基金、腾讯 / 财联社 / 通达信 / 上交所备胎)。
 
 🔴 本文件由 datasources/port_astock.py 从上游 SKILL.md 生成,勿手改;要改先改生成脚本再重跑。
 与上游代码块的差别只有联网入口(业务逻辑一字未动):

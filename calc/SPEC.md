@@ -80,7 +80,7 @@
 | `chip_distribution(klines, grid_size=300, decay=1.0, min_points=20)` | 首日播种全部流通筹码,逐日按 turn/100×decay 衰减并按三角分布(峰在 (高+低+收)/3)注入;value = 获利比例(小数,= 成本 ≤ 现价的筹码占比);details:avg_cost / cost_90 / cost_70 / concentration_90 / concentration_70 / peak_price / days / window / cum_turnover_pct | klines = {date, high, low, close, turn}(turn 为百分数;应为前复权价并已剔除停牌日 —— 用 history_json.where) | 行数 < min_points | 价格非正 / turn 越界 / grid_size ∉ 50..2000 / decay ∉ (0,5] |
 
 序列输入 `{"history_json": {raw_ref, rows_path, columns, where?}}`(cli.py):从 `<run-dir>/raw/` 加载 JSON / JSONP(取第一个 `{` 到最后一个 `}`),`rows_path` 点路径(`data.sz300308.qfqday`;数字段当列表下标),`columns` 把字段名映射到数组下标或对象键名(必须含 date),`where` 只对对象行生效;路径安全同 history_csv;身份 = {raw_ref, rows_path, columns, where, sha256, rows_used}。
-典型:指标用 `fetch_kline` 的腾讯 fqkline raw(`rows_path: data.<sz|sh><code>.qfqday, columns: {date:0, open:1, close:2, high:3, low:4}`);筹码用 `bs_kline_qfq` 的 baostock extracted raw(`rows_path: rows, columns: {date,open,high,low,close,turn 同名}, where: {tradestatus: "1"}`)。
+典型:指标用 `fetch_kline` 的腾讯日 K raw(`rows_path` 抄信封 `extra.rows_path`,一般是 `data.<sz|sh><code>.qfqday`,没除过权的股票是 `.day`;`columns: {date:0, open:1, close:2, high:3, low:4}`);筹码用 `bs_kline_qfq` 的 baostock extracted raw(`rows_path: rows, columns: {date,open,high,low,close,turn 同名}, where: {tradestatus: "1"}`)。
 
 ## 2c. 财报事件(earnings.py,0.4.0 新增;只描述过去,不预测)
 

@@ -12,7 +12,8 @@
  *     2026-08-14 20:41 发出的半年报,正式日期 2026-08-15),所以按「盘前」传正式日期。
  *   - 美股 / 港股按 Yahoo 记录的发布时刻换算到交易所时区:开盘前 → 当天;收盘后 → 下一个交易日;盘中 → 当天。
  *     时刻恰好是当地 00:00 的当作时刻不明,不算这一次的反应。
- * 没做的:北交所(腾讯日 K 不支持);扣除大盘涨跌(涨跌含当天大盘);营收 / 毛利趋势(个股页的财务卡已有)。
+ * 北交所的日 K 取同花顺(腾讯 K 线端点不支持北交所),前复权口径和腾讯相同。
+ * 没做的:扣除大盘涨跌(涨跌含当天大盘);营收 / 毛利趋势(个股页的财务卡已有)。
  */
 import { localClock } from "../notify.ts";
 import { fetchEndpoint, runTool, ServiceError, type FetchResult, type ServiceContext } from "../service.ts";
@@ -70,6 +71,8 @@ const LOOKBACK = 4;
 const SLOW_MAX_AGE_MS = 6 * 3600 * 1000;
 const KLINE_MAX_AGE_MS = 10 * 60 * 1000;
 const CN_KLINE_COUNT = 500;
+/** 同花顺按起始日取:日历天数,和 500 根日 K 覆盖的时间差不多 */
+const BSE_KLINE_DAYS = 740;
 const NET_PROFIT = "归属于上市公司股东的净利润";
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}/;
@@ -253,15 +256,16 @@ export async function earningsBrief(ctx: ServiceContext, query: Record<string, s
 
   if (/^\d{6}$/.test(symbol)) {
     market = "CN";
-    sources = ["东财预约披露表", "同花顺一致预期", "东财业绩预告", "季报累计归母净利", "腾讯前复权日 K"];
     const today = localClock(now, EXCHANGE.CN.tz).day;
     const bse = boardOf(symbol) === "bse";
-    if (bse) gap("北交所:腾讯日 K 不支持,财报后的涨跌没算");
+    sources = ["东财预约披露表", "同花顺一致预期", "东财业绩预告", "季报累计归母净利", bse ? "同花顺前复权日 K" : "腾讯前复权日 K"];
     const [disc, est, fc, kl] = await Promise.all([
       get("预约披露日", "next_disclosure", undefined, SLOW_MAX_AGE_MS),
       get("一致预期", "fetch_estimates", undefined, SLOW_MAX_AGE_MS),
       get("业绩预告", "earnings_forecast", undefined, SLOW_MAX_AGE_MS),
-      bse ? Promise.resolve(null) : get("日 K", "tx_kline", { count: CN_KLINE_COUNT }, KLINE_MAX_AGE_MS),
+      bse
+        ? get("日 K", "ths_kline", { adjust: "qfq", start: localClock(new Date(now.getTime() - BSE_KLINE_DAYS * 86_400_000), EXCHANGE.CN.tz).day }, KLINE_MAX_AGE_MS)
+        : get("日 K", "tx_kline", { count: CN_KLINE_COUNT }, KLINE_MAX_AGE_MS),
     ]);
     const appoint = disc ? parseAppoint(readRawDoc(ctx, disc.out_dir, rawRefOf(disc))) : [];
     if (disc && !appoint.length) gap("预约披露表的原始文件读不到,财报日没列");
@@ -308,6 +312,7 @@ export async function earningsBrief(ctx: ServiceContext, query: Record<string, s
       }
     }
     bars = kl ? klineBars(ctx, kl.envelope, kl.out_dir) : [];
+    if (kl && bars.length < 2) gap(`日 K 只有 ${bars.length} 根,财报后的涨跌没算`);
   } else {
     sources = ["Yahoo 分析师预期与历史财报", "Yahoo 复权日 K"];
     const [ya, kl] = await Promise.all([

@@ -225,6 +225,23 @@ def sec_contact() -> str:
     return v if v and all(" " <= ch <= "~" for ch in v) else ""
 
 
+def send_to_sec(send, url: str, **kwargs):
+    """带联系方式的请求只发给 sec.gov:发之前核对主机名,跳转自己跟,跳到站外就停(requests 跳转时会把 User-Agent 一起带过去)。"""
+    from urllib.parse import urljoin, urlsplit
+
+    for _ in range(4):
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not (host == "sec.gov" or host.endswith(".sec.gov")):
+            raise RuntimeError(f"SEC 的请求要发到站外({host or '空地址'}),联系方式只发给 SEC,已停止")
+        r = send(url, allow_redirects=False, **kwargs)
+        if r.status_code not in (301, 302, 303, 307, 308) or not r.headers.get("Location"):
+            return r
+        url = urljoin(url, r.headers["Location"])
+        kwargs.pop("params", None)      # 跳转地址里已经带着参数
+    raise RuntimeError("SEC 的请求跳转次数过多,已停止")
+
+
 def _may_be_unavailable_object(resp) -> bool:
     # S3 缺少 ListBucket 权限时，不存在的对象也可能返回 AccessDenied；
     # 反过来 AccessDenied 不能证明对象不存在。
@@ -256,7 +273,8 @@ def official_get(url: str, params: Optional[dict] = None, headers: Optional[dict
     h.update(headers or {})
     _limiter_for(url).wait()
     try:
-        r = _session(True).get(url, params=params, headers=h, timeout=timeout)
+        get = _session(True).get
+        r = send_to_sec(get, url, params=params, headers=h, timeout=timeout) if "sec.gov" in url else get(url, params=params, headers=h, timeout=timeout)
         cap = _current.get()
         if cap is not None:
             cap.record(r.content, ext or _guess_ext(r.headers.get("Content-Type", ""), r.url, r.content), r.url)

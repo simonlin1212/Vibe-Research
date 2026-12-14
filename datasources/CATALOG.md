@@ -1,4 +1,4 @@
-# 数据源端点目录(registry v1.0.0,共 168 个)
+# 数据源端点目录(registry v1.0.0,共 216 个)
 
 由 `datasources/gen_catalog.py` 从 `registry.json` 生成,勿手改。调用方式:`.venv/bin/python .agents/skills/data-access/scripts/fetch_endpoint.py --endpoint <id> --symbol <代码> [--args '<JSON>'] --out-dir <运行目录>`;legacy 端点为 Phase 0 的独立脚本。合规级:cn-public = 国内公开网页接口;S = 官方政府数据;B = 非官方 / 个人研究;C = 仅个人研究(CBOE 条款);rss-public = 公开 RSS。
 symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = 美股 / 港股自动判别;raw = 原样透传(指数 / 关键词 / 期权标的);none = 不需要标的。
@@ -22,7 +22,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `st_stock_list` | ST / *ST 股票名单(沪深京) | CN | eastmoney | cn-public | none | - | 东财名单不可用时上游自动改用 baostock(只覆盖沪深,结果标 partial 并写明原因)。上游 a-stock-data §6 |
 | `em_main_business` | 主营构成(按行业 / 产品 / 地区;收入 / 占比 / 毛利率) | CN | eastmoney | cn-public | cn6 | profile:optional | 收入占比 / 毛利率是源给的小数(0.86 = 86%) |
 
-## 1 行情(11)
+## 1 行情(14)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -33,10 +33,13 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `tx_quotes_batch` | 腾讯批量行情(默认 A股四大指数 + 美股道指纳指 + 港股恒生与恒生科技) | CN/US/HK | tencent | cn-public | none | - |  |
 | `sina_adjust_factor` | 新浪复权因子(qfq / hfq) | CN | sina | cn-public | cn6 | - |  |
 | `bs_kline_qfq` | baostock 前复权日 K(OHLC + 成交量 + 换手 + 停牌标记;供 calc 读 raw 算筹码 / 指标) | CN | baostock | cn-public | cn6 | risk:optional | raw 为 extracted JSON {query, rows:[{date,open,high,low,close,volume,turn,tradestatus}]};calc 用 history_json(rows_path=rows, where tradestatus=1)读取 |
-| `tx_kline` | 腾讯 K 线(日 / 周 / 月前后复权 + 1~60 分钟;沪深个股 / ETF / 指数) | CN | tencent | cn-public | raw | - | 代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;没有成交额(要成交额用 tdx_daily_package);不支持北交所。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2 |
+| `tx_kline` | 腾讯 K 线(日 / 周 / 月前后复权 + 1~60 分钟;沪深个股 / ETF / 指数) | CN | tencent | cn-public | raw | - | 代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;日周月带成交额(元)和换手率,分钟没有成交额;不支持北交所(用 ths_kline)。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2 |
 | `tdx_daily_package` | 通达信官网盘后包(某交易日全市场日线含成交额,沪深京) | CN | tdx | cn-public | none | - | HTTP 下载约 2.7MB 压缩包(不是失效的 TCP 行情命令);date 缺省 = 最近一个 17 点后已收盘的交易日;codes 缺省 = 主要指数(sh999999 上证 / sz399001 / sz399006 / sh000300 / sh000688 / bj899050),逗号分隔、可带 sh/sz/bj 前缀;全市场原表在 raw 压缩包里。个股成交量是股、指数为通达信原值。上游 a-stock-data §1.3 |
-| `tx_ticks` | 腾讯当日逐笔成交(沪深个股 / ETF,最近一个交易日) | CN | tencent | cn-public | cn6 | - | 替代 2026-09 起失效的通达信逐笔;一页 70 笔逐页翻到底;15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4 |
+| `tx_ticks` | 腾讯当日逐笔成交(沪深个股 / ETF,最近一个交易日) | CN | tencent | cn-public | cn6 | - | 替代 2026-09 起失效的通达信逐笔;一批 100 笔往前翻到第一笔,seq 是本次重新编的号(2026-11 换的新接口,旧接口已停);15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4 |
 | `bse_quote_backup` | 北交所官网行情快照(单只:开高低收 + 量额 + 五档) | CN | bse | cn-public | cn6 | - | 只接受北交所代码(920 / 4 / 8 开头);官网当前快照,trade_date 缺省 = 今天(交易日)或最近一个交易日,快照日期对不上时上游直接报错、不冒充别的日子;成交量是股。上游 a-stock-data §12 官方备胎 |
+| `tx_market_snapshot` | 全市场实时快照(沪深北 A 股一次取全) | CN | tencent | cn-public | none | - | 价 / 涨跌幅 / 量额 / 换手 / 估值 / 市值 / 主力净流入;board=all / kcb / cyb / bj,codes 只留几只;盘中各行取价时刻最多差二三十秒;北交所没有主力净流入。上游 a-stock-data §1.8 |
+| `ths_kline` | 同花顺 K 线(沪深北个股 / ETF / 可转债 / 指数,日周月 + 分钟,带成交额) | CN | ths | cn-public | raw | - | 北交所单只历史日线只有这里有;量统一是股(基金是份);period=day/week/month/m1/m5/m15/m30/m60;adjust=''(默认)/ qfq / hfq;start 缺省:日线近一年、分钟近 10 天;前复权是等差口径,早年可能变负会直接报错。上游 a-stock-data §1.9 |
+| `sse_daily_kline` | 沪深日 K 官方备胎(上交所行情站,不复权,带成交额) | CN | sse | cn-public | raw | - | 腾讯、baostock 日 K 的备胎;全历史、不复权;不含北交所;start 缺省近一年。上游 a-stock-data「V3.11.0 新增备胎」 |
 
 ## 2 研报(5)
 
@@ -56,7 +59,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `cninfo_announcements` | 巨潮公告(全文检索,动态 orgId) | CN | cninfo | cn-public | cn6 | risk:optional |  |
 | `exchange_announcements` | 公告备源(深市深交所 / 沪市北交所东财 np-anotice,带 PDF 直链) | CN | szse+eastmoney | cn-public | cn6 | - |  |
 
-## 3 信号(11)
+## 3 信号(14)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -71,8 +74,11 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `ths_hot_reason` | 同花顺当日强势股 + 题材归因 | CN | ths | cn-public | none | - | --args {"date":"YYYY-MM-DD"} |
 | `ths_hsgt_realtime` | 沪深股通分钟累计净买入(亿元) | CN | ths | cn-public | none | - |  |
 | `exchange_dragon_tiger` | 龙虎榜官方备源(深交所结构化 + 上交所全文) | CN | szse+sse | cn-public | none | - | --args {"trade_date":"YYYY-MM-DD"},默认北京时间当天 |
+| `tdx_dragon_tiger` | 个股龙虎榜席位备胎(通达信数据中心) | CN | tdx | cn-public | cn6 | - | 东财龙虎榜不通时用;买卖营业部和金额(元);当日榜、三日榜分开给;start 缺省近 90 天。上游 a-stock-data「V3.11.0 新增备胎」 |
+| `tx_board_rank` | 板块涨跌和资金流备胎(腾讯) | CN | tencent | cn-public | none | - | kind=industry / industry2 / concept / region;申万口径,和东财板块名称、成分都不同,不能直接对号。上游 a-stock-data「V3.11.0 新增备胎」 |
+| `tx_stock_boards` | 个股所属板块备胎(腾讯) | CN | tencent | cn-public | cn6 | - | 地域 / 行业 / 概念 + 板块当日涨跌;不含北交所。上游 a-stock-data「V3.11.0 新增备胎」 |
 
-## 4 资金筹码(12)
+## 4 资金筹码(15)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -84,10 +90,13 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `sina_fund_flow` | 新浪个股资金流(日度,东财备源) | CN | sina | cn-public | cn6 | risk:optional |  |
 | `bs_chip_distribution` | 筹码分布 CYQ(获利比例 / 平均成本 / 成本区间 / 集中度,前复权 + 换手衰减模型) | CN | baostock+calc | cn-public | cn6 | - | 计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算;不进研究阶段计划(计算型端点待迁 calc);仅供手工调用 |
 | `etf_shares` | ETF 份额(上交所按日归档 / 深交所当前快照,万份) | CN | exchange | cn-public | none | - | exchange=SH / SZ;date 缺省:上交所 = 上一个交易日,深交所 = 今天的快照(深交所只给最新一天,T 日晚为预估、T+1 早为确认值);codes 逗号分隔只留指定 ETF,缺省全表、证据给份额前 30。上游 a-stock-data §4 |
-| `margin_backup` | 两融明细官方备胎(上交所 / 深交所,单只) | CN | exchange | cn-public | cn6 | - | 交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。⚠️ 上游上交所分支 2026-10-08 实测分页判断有误(2002 条分 2 页被当成不完整),上交所代码暂时报错,深交所正常。上游 a-stock-data §12 官方备胎 |
+| `margin_backup` | 两融明细官方备胎(上交所 / 深交所,单只) | CN | exchange | cn-public | cn6 | - | 交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。上游 a-stock-data §12 官方备胎 |
 | `em_market_margin` | 全市场两融余额(逐日两融余额、融资净买入,最新融资余额占流通市值) | CN | eastmoney | cn-public | none | - | T 日数据 T+1 发布,最新一条通常是上一个交易日。 |
 | `em_top10_holders` | 十大股东(最近两期;持股数 / 占总股本 / 较上期变动) | CN | eastmoney | cn-public | cn6 | - |  |
 | `em_top10_free_holders` | 十大流通股东(最近两期;持股数 / 占流通股本 / 股东性质) | CN | eastmoney | cn-public | cn6 | risk:optional |  |
+| `etf_pcf` | ETF 申购赎回清单(一篮子成分 / 数量 / 现金替代) | CN | exchange | cn-public | raw | - | 沪市只有当前这一份;深市 2023-01 起可按 date 取;给 ETF 代码(510300 / 159919)。上游 a-stock-data §4.8 |
+| `tx_fund_flow` | 个股资金流备胎(腾讯,近 50 日) | CN | tencent | cn-public | cn6 | - | 东财日级资金流不通时用;主力口径和东财不同,不能混着比;只有最近一天带四档;沪深个股和 ETF。上游 a-stock-data「V3.11.0 新增备胎」 |
+| `tdx_block_trade` | 全市场大宗交易备胎(通达信数据中心,单日) | CN | tdx | cn-public | none | - | 东财大宗交易不通时用;date 缺省 = 最近有数据的一天;含买卖营业部。上游 a-stock-data「V3.11.0 新增备胎」 |
 
 ## 5 新闻(6)
 
@@ -100,7 +109,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `wscn_lives` | 华尔街见闻 7×24 快讯 | CN | wallstreetcn | cn-public | none | - | channel 例 global-channel / a-stock-channel / us-stock-channel;cursor 翻页(上一页的 next_cursor);快讯常无标题,证据取正文前 300 字。上游 a-stock-data §5 |
 | `cctv_news` | 新闻联播文字稿(标题 + 正文) | CN | cctv | cn-public | none | - | 每天都播(含节假日);date 缺省 = 北京时间 20 点后取今天、否则昨天;只陈述原文,不做政策解读。上游 a-stock-data §5 |
 
-## 8 打板(9)
+## 8 打板(10)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -113,6 +122,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `em_price_anomaly` | 日内严重异常波动明细 | CN | eastmoney | cn-public | none | - |  |
 | `em_price_anomaly_count` | 异常波动统计(按标的聚合) | CN | eastmoney | cn-public | none | - |  |
 | `ths_limit_up_pool` | 同花顺涨停揭秘(原因题材 / 封板率 / 板型) | CN | ths | cn-public | none | - |  |
+| `cls_limit_pool` | 涨停 / 连板 / 炸板 / 跌停池备胎(财联社) | CN | cls | cn-public | none | - | 东财涨停池不通时用;只有最近一个交易日;含 ST,所以会比东财多几只;kind=up / streak / broken / down。上游 a-stock-data「V3.11.0 新增备胎」 |
 
 ## 10 情绪(8)
 
@@ -133,7 +143,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 |---|---|---|---|---|---|---|---|
 | `sina_option_chain` | ETF 期权链(近月 T 型报价 + 希腊字母 + IV) | CN | sina | cn-public | raw | - | --symbol 510050/510300/588000/510500;--args {"side":"put","month":"YYMM"} |
 
-## 11 宏观(5)
+## 11 宏观(9)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -142,13 +152,21 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `chinabond_yield_curve` | 中债收益率曲线(国债 / 商业银行 AAA / 中短期票据 AAA,3 月~30 年) | CN | chinabond | cn-public | none | - | start 缺省 = 30 天前;curve=all / treasury / bank_aaa / mtn_aaa;单位 %。上游 a-stock-data §11 |
 | `repo_fixing_rates` | 银行间回购定盘利率(FR / FDR 001 / 007 / 014) | CN | chinamoney | cn-public | none | - | kind=FR(回购定盘)/ FDR(银银间);约近 1 年;单位 %。上游 a-stock-data §11 |
 | `lpr_history` | 贷款市场报价利率 LPR(1 年 / 5 年以上)历史 | CN | eastmoney | cn-public | none | - | 东财数据中心 LPR 报表(已剔除混在其中的旧贷款基准利率行);2019-08 前为旧机制逐日 1 年期,5 年期 2019-08-20 起;单位 %。上游 a-stock-data §11 |
+| `nbs_data` | 国家统计局月 / 季 / 年度数据(CPI / PPI / 工业 / 社零 / 投资 / 失业率 / M2 / 进出口 / GDP) | CN | stats.gov.cn | cn-public | none | - | indicator=cpi / ppi / industrial / retail / fixed_investment / unemployment / money_supply / trade / gdp / gdp_growth,或 nbs_catalog 查到的目录路径(须同时给 freq=month/quarter/year);CPI、PPI 是「上年同月=100」的指数。上游 a-stock-data §11.7 |
+| `nbs_catalog` | 国家统计局数据目录(查 nbs_data 能取哪些指标) | CN | stats.gov.cn | cn-public | none | - | path 传目录名列表,一级级往下看。上游 a-stock-data §11.7 |
+| `cny_central_parity` | 人民币汇率中间价(外汇交易中心官方) | CN | chinamoney | cn-public | none | - | pairs 缺省 USD / EUR / 100JPY / HKD,["ALL"] 取全部 25 对;start 缺省近 90 天。上游 a-stock-data §11.8 |
+| `shibor_rates` | 上海银行间同业拆放利率 Shibor(隔夜 ~ 1 年,2006-10 起) | CN | chinamoney | cn-public | none | - | 单位 %;start 缺省近 90 天。上游 a-stock-data §11.8 |
 
-## G2 K线(2)
+## G2 K线(6)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
 | `sina_us_kline` | 新浪美股日 K(可回溯 1984) | US | sina | cn-public | us | - |  |
 | `yahoo_kline` | Yahoo chart K 线(美股 / 港股,零 crumb) | US/HK | yahoo | B | global | risk:optional |  |
+| `tx_global_kline` | 腾讯港美股日 K(Yahoo 的备用) | US/HK | tencent | C | global | - | 不给 start 取最近 num 根;adjust=''(默认,不复权)/ qfq;港股 qfq 是等差口径,价格变负会报错;多数美股最早 2007-03。上游 global-stock-data §2.4 |
+| `ths_global_kline` | 同花顺港美股 K 线(日线全历史 + 近 30 天分钟线,带成交额) | US/HK | ths | C | global | - | interval=1d / 1m / 5m / 15m / 30m / 60m;复权只支持港股个股日线;不给 start 取最近 num 根。上游 global-stock-data §2.4 |
+| `tx_global_index` | 腾讯港美股指数日 K(恒指 / 国企 / 恒生科技 / 标普 / 纳指 / 道指) | US/HK | tencent | C | raw | - | 代码 ^HSI / ^HSCE / HSTECH.HK / ^GSPC / ^IXIC / ^DJI;不给成交量(来源口径变过)。上游 global-stock-data §2.4 |
+| `sina_world_index` | 新浪海外股指日线(富时 / DAX / CAC / 台湾加权 / 新加坡等 9 个) | US/HK | sina | C | raw | - | ^TWII / ^STI / ^FTSE / ^GDAXI / ^FCHI / FTSEMIB.MI / ^AEX / ^SSMI / ^GSPTSE;最多最近 1000 个交易日;个别日子停在盘中价,算收益率前要和别处核对。上游 global-stock-data §2.5 |
 
 ## G3 指标(3)
 
@@ -192,15 +210,17 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `em_southbound_flow` | 南向资金每日成交(港股通沪深合计;净买入 / 买入 / 卖出 / 笔数 / 恒指,百万港元) | HK | eastmoney | cn-public | none | - | 全市场口径(symbol 记 MARKET);channel=all 合计 / sh 港股通(沪)/ sz 港股通(深);单位与港交所披露核对过,是百万港元 |
 | `em_southbound_holding` | 个股南向持股(港股通持股数 / 市值 / 占已发行港股比例) | HK | eastmoney | cn-public | hk | risk:optional | 没有记录 = 不在港股通名单或源未收录,不是 0 持股 |
 
-## G6 期权(3)
+## G6 期权(5)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
 | `cboe_options` | CBOE 官方延时期权链(按到期筛选 + 成交量前 N 合约;聚合留给 calc) | US | cboe | C | us | - | --args {"expiry":"0DTE"} 或 {"dte_max":7} |
 | `cboe_quote` | CBOE 个股快照(含 IV30) | US | cboe | C | us | - |  |
 | `yahoo_options` | Yahoo 期权链(后备,无希腊字母,仅美股) | US | yahoo | B | us | - |  |
+| `vix_term_structure` | VIX 期限结构(9 天 / 30 天 / 3 月 / 6 月 / 1 年) | US | cboe | C | none | - | 各期限指数的最新收盘;价差要算走 calc。上游 global-stock-data §6.3 |
+| `cboe_vol_index` | CBOE 波动率指数日线历史(VIX / VVIX / SKEW / OVX / GVZ 等) | US | cboe | C | raw | - | start 缺省近一年。上游 global-stock-data §6.3 |
 
-## G7 SEC(4)
+## G7 SEC(6)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -208,6 +228,8 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `sec_filings` | SEC 申报列表(10-K/10-Q/8-K/4/13F...) | US | sec | S | us | - | env VRA_SEC_CONTACT |
 | `sec_xbrl_facts` | SEC XBRL 结构化财务(companyfacts,默认 10 个核心指标) | US | sec | S | us | - | env VRA_SEC_CONTACT |
 | `sec_earnings_8k_dates` | 美股业绩 8-K 提交日(SEC EDGAR 全文检索,Item 2.02 经营业绩) | US | sec | S | us | - | env VRA_SEC_CONTACT; SEC 官方全文检索(2001 年至今),按 8-K 自带的 items 只留 2.02,更正版 8-K/A 不算;一般一页取完,大银行也能取全;检索结果按相关度排,翻到上限才记 truncated(缺的不一定是最早的);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日;需在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱;或环境变量 VRA_SEC_CONTACT);事件回看填了就优先用它,没填或取不到时用东财的 us_earnings_8k_dates |
+| `sec_insider_trades` | SEC Form 4 内部人交易明细 | US | sec | S | us | - | env VRA_SEC_CONTACT; 按申报日回看 days 天,从新到旧最多读 max_filings 份;codes 如 P,S 只看公开市场买卖。每份一次请求,约半分钟。上游 global-stock-data §10.3 |
+| `sec_13f_holdings` | SEC 13F 机构季末持仓 | US | sec | S | raw | - | env VRA_SEC_CONTACT; 代码写机构 CIK(伯克希尔 1067983);period=季末日,缺省最新一季;季末后 45 天内才申报。上游 global-stock-data §10.4 |
 
 ## G10 申报流(2)
 
@@ -222,14 +244,16 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 |---|---|---|---|---|---|---|---|
 | `sec_market_frame` | EDGAR frames 全市场横截面(免费 screener) | US | sec | S | raw | - | env VRA_SEC_CONTACT; --symbol 净利润/NetIncomeLoss --args {"year":2025,"quarter":2} |
 
-## G9 做空(2)
+## G9 做空(4)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
 | `finra_short_volume` | FINRA Reg SHO 单票日度空头成交占比 | US | finra | B | us | risk:optional |  |
 | `finra_short_ranking` | FINRA 空头占比排行(最近一日全市场) | US | finra | B | none | - |  |
+| `finra_short_interest` | FINRA 做空余额(每月两期) | US | finra | B | us | - | periods=最近几期(1–24),每期一个约 2.7MB 的全市场文件;和每日空头成交占比是两回事。上游 global-stock-data §9.2 |
+| `sec_fails_to_deliver` | SEC 交割失败(FTD,每半月) | US | sec | S | us | - | env VRA_SEC_CONTACT; period 写 2026-11a / 2026-11b,缺省最新一期;累计余额,不能按天相加。上游 global-stock-data §9.3 |
 
-## G12 宏观(4)
+## G12 宏观(8)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -237,14 +261,19 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `cftc_cot` | CFTC 持仓报告 COT | US | cftc | S | none | - | --args {"market_contains":"GOLD"} |
 | `nasdaq_earnings_calendar` | Nasdaq 财报日历 | US | nasdaq | B | none | - |  |
 | `fred_us_macro` | FRED 美国宏观历史序列(CPI / 核心 CPI / 核心 PCE / 失业率 / 非农 / 联邦基金利率 / 实际 GDP 等) | US | fred | S | none | - | 免 key 的 CSV 下载(不用要 key 的 API);只收单位核对过的 12 个系列(另有 GDP / M2SL / INDPRO / ICSA / T10Y2Y),版权受限的系列不收;默认取近 10 年;全序列存为提取 CSV,环比同比交给 calc |
+| `bls_us_macro` | 美国宏观指标(BLS:CPI / 核心 CPI / 非农 / 失业率 / 时薪 / PPI / 职位空缺等 23 个) | US | bls | S | none | - | 免 key 接口同一网络每天只有 25 次;indicators 逗号分隔,缺省全部(只占一次);不给同比环比,要算走 calc;不带 SEC 联系方式。上游 global-stock-data §16.2 |
+| `us_jobless_claims` | 美国每周初请 / 续请失业金(劳工部) | US | dol | S | none | - | start_year 缺省去年。上游 global-stock-data §16.4 |
+| `inflation_nowcast` | 通胀即时预测(克利夫兰联储,CPI / PCE 公布前的估计) | US | clevelandfed | C | none | - | kind=month 环比 / year 同比 / quarter 季度年化;回看过去要给 as_of=YYYY-MM-DD,只用当天及之前给出的数。上游 global-stock-data §17.3 |
+| `gdp_nowcast` | GDP 即时预测(纽约联储) | US | nyfed | S | none | - | 实际 GDP 环比折年率,每周五更新。上游 global-stock-data §17.3 |
 
-## G8 工具(3)
+## G8 工具(4)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
 | `em_stock_search` | 东财全球股票搜索(代码 / 市场 / 中文名) | US/HK | eastmoney | cn-public | raw | - |  |
 | `em_market_list` | 东财全市场列表(NASDAQ / NYSE / 美股 ETF / 港股 排名) | US/HK | eastmoney | cn-public | none | - |  |
 | `yahoo_news` | Yahoo Finance 新闻搜索 | US/HK | yahoo | B | raw | - |  |
+| `openfigi_map` | 证券代码换算(CUSIP / ISIN / SEDOL → 股票代码) | US/HK | openfigi | S | raw | - | 多个代码逗号分隔;id_type=CUSIP / ISIN / SEDOL / TICKER / FIGI;exchange 缺省 US,空串 = 全球每个上市地;免 key 每分钟 25 次。上游 global-stock-data §8.5 |
 
 ## 12 市场声音(2)
 
@@ -294,7 +323,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 |---|---|---|---|---|---|---|---|
 | `macro_probability` | 宏观概率 · 预测市场对宏观事件的定价概率(Kalshi + Polymarket,零鉴权) | CN/US/HK | prediction-markets(kalshi+polymarket) | public-api-free(api.elections.kalshi.com / gamma-api.polymarket.com,无 key;只读公开行情,不下单不涉资金) | none | risk:optional | 移植自 simonlin1212/GlobalPercent 的模块分类器与取数形态。只收 6 个核心模块(货币政策 / 宏观经济 / 地缘政治 / 政治选举 / 股指大宗 / AI科技),参考类(加密 / 体育 / 娱乐 / 其他)丢弃;每模块取前 3(排序键 = max(24h 成交量, 未平仓量) —— 月度宏观合约典型是持仓大、当日安静,只看当日量会被冷门合约挤掉)。**近端允许安静、远期必须有 24h 成交量** —— 纯日期窗口会误杀有意义的远期宏观合约(实测「Recession in 2027?」有真实成交却结算在 500 多天后),纯流动性又留不住 2099 年的僵尸盘。⚠️ 这是**市场当前的定价预期,不是事实也不是预测**,概率随时在变、只在 as_of 那一刻成立;低成交量合约噪音极大。⚠️ Kalshi 的成交量字段是 volume_24h_fp / volume_fp(不是 volume_24h),且服务端**忽略 category 查询参数**,只能翻页后本地分类。 |
 
-## 19 指数(4)
+## 19 指数(5)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
 |---|---|---|---|---|---|---|---|
@@ -302,6 +331,7 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `index_weights` | 指数成分权重(中证 / 国证官网文件) | CN | csindex | cn-public | raw | - | 中证权重文件为月度收盘权重;证据按权重取前 30,全表在 raw。上游 a-stock-data §12 官方数据 |
 | `index_valuation` | 指数估值(中证官网 PE / 股息率,近期) | CN | csindex | cn-public | raw | - | 总股本 / 计算用股本两种口径分列,不含 PB。上游 a-stock-data §12 官方数据 |
 | `em_market_trend` | 主要指数中长线(5/20/60/250 日涨跌、年初至今、均线、250 日高低点)+ 沪深两市成交额近 60 日 | CN | tencent+eastmoney+baostock | cn-public | none | - | 上证 / 深成 / 创业板 / 沪深300 / 中证500 / 中证1000 / 科创50 / 北证50;按收盘价的固定算法,公式写在每条证据的 note。两市成交额 = 上证指数 + 深证综指。盘中最新一根没收完;传 end(某个交易日)只用那天及以前的日线。 |
+| `index_daily` | 官方指数日线(中证 / 国证官网,含滚动市盈率) | CN | csindex+cnindex | cn-public | raw | - | 399 / 980 开头走国证,其余走中证(可用 provider=csi / cni 指定);只有中证给滚动市盈率;国证当天数据更新晚;start 缺省近一年。上游 a-stock-data §12.5 |
 
 ## 20 期货与大宗(7)
 
@@ -336,6 +366,15 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 |---|---|---|---|---|---|---|---|
 | `convertible_bonds` | 可转债全表(条款 + 转股价 / 债价 / 转股价值 / 溢价率) | CN | eastmoney | cn-public | none | - | stock_code 给正股 6 位代码只留该公司转债;证据按发行规模取前 30,全表在 raw。上游 a-stock-data §15 |
 
+## 23 公募基金(4)
+
+| id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
+|---|---|---|---|---|---|---|---|
+| `fund_list` | 公募基金代码和简称(约 3 万只,可按关键词找) | CN | eastmoney | cn-public | none | - | keyword 传代码或简称里的词。上游 a-stock-data §16 |
+| `fund_nav` | 公募基金历史净值(场外 / ETF / LOF / 货币) | CN | eastmoney | cn-public | raw | - | 缺省最近 200 条;给 start / end 取整段(一页 20 条,一秒一页);货币基金给的是每万份收益和七日年化,不是净值。上游 a-stock-data §16 |
+| `fund_holdings` | 公募基金季度前十大重仓股 | CN | eastmoney | cn-public | raw | - | year 缺省今年,没披露就取去年;只有定期报告的前十大。上游 a-stock-data §16 |
+| `fund_rank` | 开放式基金历史涨幅榜 | CN | eastmoney | cn-public | none | - | kind=all / stock / mixed / bond / index / qdii / fof;sort=1d 1w 1m 3m 6m 1y 2y 3y ytd since;客观公开榜单,只展示历史涨幅,不是推荐。上游 a-stock-data §16 |
+
 ## G13 公司资料(5)
 
 | id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
@@ -345,3 +384,32 @@ symbol_kind:cn6 = A 股 6 位码;us = 美股 ticker;hk = 港股 5 位;global = �
 | `em_hk_dividend` | 东财港股派息历史(方案原文 + 除净日 / 派付日 / 过户日) | HK | eastmoney | cn-public | hk | valuation:optional | 港股方案币种不一(港币 / 人民币 / 美元),方案原文不解析成数字 |
 | `hkex_results_dates` | 港股业绩公告日(港交所披露易:末期 / 中期 / 季度业绩,带发布时间) | HK | hkex | S | hk | - | 零鉴权;披露易存档从 1999 年起;发布时间是香港时间(16:00 收市后发布的,市场反应在下一个交易日);同一份公告挂几个分类只留一次;事件回看读它 |
 | `us_earnings_8k_dates` | 美股业绩 8-K 提交日(SEC 8-K Item 2.02 经营业绩,东财转载) | US | eastmoney | cn-public | us | - | 东财按栏目筛不了,从新到旧每页 100 份翻到 max_pages;大银行每年上千份债券申报翻不完(truncated → partial);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日,没有可靠的提交时刻;事件回看在没填 SEC 联系方式、或 SEC 这次取不到时读它 |
+
+## G14 全球利率汇率(8)
+
+| id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
+|---|---|---|---|---|---|---|---|
+| `bis_policy_rates` | 各国央行政策利率(BIS 汇编) | US/HK | bis | S | none | - | areas 用 ISO 两位代码,逗号分隔,XM = 欧元区;缺省 12 个主要经济体,ALL = 全部;比各国央行晚几天,停更的会标 partial。转载须注明来源 BIS。上游 global-stock-data §13.1 |
+| `ecb_key_rates` | 欧洲央行三大政策利率(按调息日) | US/HK | ecb | S | none | - | 只在调息那天有记录。上游 global-stock-data §13.2 |
+| `ecb_fx` | 欧元参考汇率 | US/HK | ecb | S | none | - | 1 欧元 = 多少外币,每个工作日一次;currencies 逗号分隔,缺省 USD / CNY / JPY / GBP / HKD / CHF。上游 global-stock-data §13.2 |
+| `ecb_yield_curve` | 欧元区国债收益率曲线 | US/HK | ecb | S | none | - | curve=AAA(只含 AAA 评级国家)/ all。上游 global-stock-data §13.2 |
+| `gov_bond_yields` | 各国国债收益率(日 / 英 / 德 / 加 / 瑞典 / 法 / 荷 / 挪 / 丹 / 芬) | US/HK | mof+boe+bundesbank+boc+riksbank | C | raw | - | 代码写国家:JP / UK / DE 是官方可用数据(S 级),CA / SE / FR / NL / NO / DK / FI 来源转载自商业数据(C 级);瑞典央行那 6 国每分钟限 5 次,会慢。美国用 treasury_yield_curve。上游 global-stock-data §13.6 |
+| `nyfed_rates` | 纽约联储参考利率(SOFR / EFFR / OBFR 等) | US | nyfed | S | none | - | rate=sofr / effr / obfr / tgcr / bgcr / sofrai。上游 global-stock-data §13.3 |
+| `fed_release` | 美联储 H.10 汇率 / H.6 货币存量 | US | federalreserve | S | none | - | release=H10(每币种报价方向写在证据备注里)/ H6(单位十亿美元)。上游 global-stock-data §13.4 |
+| `us_fiscal_data` | 美国联邦债务 / 国债平均利率(财政部) | US | fiscaldata | S | none | - | dataset=debt(每日联邦债务)/ avg_rates(各类国债月末平均利率)。上游 global-stock-data §13.5 |
+
+## G15 美国资金面(3)
+
+| id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
+|---|---|---|---|---|---|---|---|
+| `us_repo_market` | 美国回购市场隔夜利率和成交额(OFR) | US | ofr | S | none | - | venue=triparty 三方回购 / dvp 交割对付款 / gcf 一般担保融资。上游 global-stock-data §17.1 |
+| `primary_dealer` | 一级交易商净持仓(纽约联储,每周) | US | nyfed | S | none | - | item=treasury / tbill / mbs / corporate / agency / muni / abs,或 PDPOS 开头的净持仓编号。上游 global-stock-data §17.1 |
+| `financial_stress` | 金融压力指数(OFR)/ 金融条件指数(芝加哥联储) | US | ofr+chicagofed | C | none | - | source=ofr(S 级,工作日更新)/ chicago(C 级,每周)。上游 global-stock-data §17.2 |
+
+## G16 台股与能源航运(3)
+
+| id | 标题 | 市场 | 源 | 合规 | symbol_kind | 阶段 | 鉴权 / 备注 |
+|---|---|---|---|---|---|---|---|
+| `tw_stock` | 台股最新一日行情与估值(证交所 / 柜买中心官方) | TW | twse+tpex | S | raw | - | 只有最新一日,自动分上市 / 上柜;新台币。上游 global-stock-data Layer 14 |
+| `eia_energy_prices` | 原油 / 天然气现货日价(EIA) | US | eia | B | none | - | series=WTI / BRENT(美元/桶)/ HENRY_HUB(美元/百万英热);start 缺省近一年;EIA 转载自路孚特。上游 global-stock-data §15.1 |
+| `chokepoint_transits` | 航运要道每日通过船数与载货量估算(IMF PortWatch) | US/HK | portwatch | C | none | - | name=suez / panama / hormuz / bab_el_mandeb / malacca / cape_of_good_hope 等 28 条;约晚一周更新。上游 global-stock-data §15.2 |

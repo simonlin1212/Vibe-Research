@@ -1,4 +1,4 @@
-"""a-stock-data v3.8–v3.10 移植端点:生成文件的联网入口全部落盘 / 默认日期 / 映射证据形状 / 失效的通达信行情命令。全部离线。"""
+"""a-stock-data v3.8–v3.11 移植端点:生成文件的联网入口全部落盘 / 默认日期 / 映射证据形状 / 失效的通达信行情命令。全部离线。"""
 from __future__ import annotations
 
 import ast
@@ -61,7 +61,7 @@ def test_ported_network_calls_all_go_through_recording_wrappers():
     src = PORTED.read_text(encoding="utf-8")
     assert src.count("_vra_rec(response)  # VRA: 响应原文落盘") == 1
     assert src.count("_vra_call(session.get, ") == 2 and src.count("_vra_call(session.post, ") == 2
-    assert P.UPSTREAM_VERSION == "3.10.1" and "勿手改" in src
+    assert P.UPSTREAM_VERSION == "3.11.1" and "勿手改" in src
 
 
 def test_v39_http_records_raw_inside_capture(tmp_path, monkeypatch):
@@ -216,7 +216,8 @@ def test_extracted_rows_are_json_safe_and_list_transport(tmp_path):
 
 def _kline(code, adjust="qfq"):
     return pd.DataFrame({"code": [code] * 3, "adjust": [adjust] * 3, "date": ["2026-09-28", "2026-09-29", "2026-09-30"],
-                         "open": [1.0, 2.0, 3.0], "high": [1.0, 2.0, 3.0], "low": [1.0, 2.0, 3.0], "close": [1.5, 2.5, 3.5], "volume": [10, 20, 30]})
+                         "open": [1.0, 2.0, 3.0], "high": [1.0, 2.0, 3.0], "low": [1.0, 2.0, 3.0], "close": [1.5, 2.5, 3.5], "volume": [10, 20, 30],
+                         "amount": [1000.0, 2000.0, 3000.0], "turnover_rate_pct": [0.1, 0.2, 0.3]})
 
 
 @pytest.mark.parametrize("code,adjust,price_unit,vol_unit,adj", [
@@ -231,8 +232,25 @@ def test_tencent_kline_units_and_adjustment(tmp_path, code, adjust, price_unit, 
     assert close["value"] == 3.5 and close["unit"] == price_unit and close["adjustment"] == adj and close["period"] == "2026-09-30"
     assert close["currency"] == ("CNY" if price_unit == "元" else "n/a")
     assert by["kline_volume"]["unit"] == vol_unit and by["kline_volume"]["currency"] == "n/a"
+    assert (by["kline_amount"]["value"], by["kline_amount"]["unit"], by["kline_amount"]["currency"]) == (3000.0, "元", "CNY")
+    assert (by["kline_turnover_rate"]["value"], by["kline_turnover_rate"]["unit"]) == (0.3, "%")
     hint = res["extra"]["calc_hint"]["history_json"]
     assert hint["rows_path"] == "rows" and _rows_file(tmp_path, res)["rows"][-1][hint["columns"]["close"]] == 3.5
+
+
+@pytest.mark.parametrize("code,unit,currency", [("sh900901", "美元", "USD"), ("sz200002", "港元", "HKD")])
+def test_tencent_kline_b_share_currency(tmp_path, code, unit, currency):
+    by = {e["field"]: e for e in _run(tmp_path, M.tencent_kline_map, _kline(code, ""), symbol=code, args={"period": "day"})["evidence"]}
+    assert {(by[f]["unit"], by[f]["currency"]) for f in ("kline_close_none", "kline_open_none", "kline_amount")} == {(unit, currency)}
+
+
+def test_tencent_kline_names_windows_without_bars(tmp_path):
+    frame = _kline("sh600519")
+    frame.attrs["windows_without_bars"] = [("2024-01-01", "2025-11-30")]
+    res = _run(tmp_path, M.tencent_kline_map, frame, symbol="sh600519", args={"period": "day"})
+    by = {e["field"]: e for e in res["evidence"]}
+    assert "2024-01-01~2025-11-30 一根都没有" in by["kline_points"]["note"]
+    assert res["extra"]["windows_without_bars"] == ["2024-01-01~2025-11-30"]     # 图表读这个
 
 
 def test_tencent_minute_kline_is_unadjusted(tmp_path):
@@ -241,6 +259,7 @@ def test_tencent_minute_kline_is_unadjusted(tmp_path):
     res = _run(tmp_path, M.tencent_kline_map, frame, args={"period": "m1"})
     close = next(e for e in res["evidence"] if e["field"] == "kline_close_none")
     assert close["adjustment"] == "none" and close["as_of"] == "2026-09-30"
+    assert "amount" not in res["extra"]["calc_hint"]["history_json"]["columns"]
 
 
 def test_tdx_package_volume_unit_only_stocks_are_shares(tmp_path):
@@ -411,10 +430,85 @@ def test_every_mapper_handles_empty_frame(tmp_path, name):
         assert res["evidence"] and res["evidence"][0]["value"] == 0
 
 
+# ---------- v3.11.0:默认值与映射 ----------
+def test_market_snapshot_picks_codes_and_reports_missing(monkeypatch, tmp_path):
+    frame = pd.DataFrame({"code": ["sh600519", "sz000001", "sh000001"], "name": ["贵州茅台", "平安银行", "上证指数"], "price": [1500.0, 12.0, 3300.0],
+                          "amount_wan": [10.0, 30.0, 20.0], "suspended": [False, True, False]})
+    monkeypatch.setattr(P, "market_snapshot", lambda board: frame)
+    got = D.market_snapshot(codes="600519,sz000001,300750")
+    assert list(got["code"]) == ["sh600519", "sz000001"] and got.attrs["total_rows"] == 3  # 带前缀只认该市场,不会捞到 sh000001
+    res = _run(tmp_path, M.market_snapshot_map, got)
+    assert res["status"] == "partial" and "300750" in res["degraded"]
+    assert [e["record_key"] for e in res["evidence"] if e["field"] == "price"] == ["sz000001", "sh600519"]  # 按成交额从大到小
+    with pytest.raises(ValueError, match="codes"):
+        D.market_snapshot(codes=" , ")
+
+
+@pytest.mark.parametrize("code,unit,currency,volume_unit", [
+    ("sh688981", "元", "CNY", "股"), ("bj920982", "元", "CNY", "股"), ("sh000001", "点", "n/a", "股"),
+    ("sh510300", "元", "CNY", "份"), ("sh900901", "美元", "USD", "股"), ("sz200596", "港元", "HKD", "股"),   # B 股不是人民币计价
+    ("sh113050", "元", "CNY", "来源原值"),
+])
+def test_daily_bars_units(tmp_path, code, unit, currency, volume_unit):
+    frame = pd.DataFrame({"code": [code], "adjust": ["none"], "date": ["2026-12-14"], "open": [1.0], "high": [1.0], "low": [1.0], "close": [1.0], "volume": [5], "amount": [9.0]})
+    by = {e["field"]: e for e in _run(tmp_path, M.daily_bars_map, frame, symbol=code)["evidence"]}
+    assert (by["kline_close_none"]["unit"], by["kline_close_none"]["currency"]) == (unit, currency)
+    assert by["kline_volume"]["unit"] == volume_unit and by["kline_amount"]["unit"] == ("元" if unit == "点" else unit)
+
+
+def test_etf_basket_excludes_cash_row_and_keeps_nav(tmp_path):
+    frame = pd.DataFrame({"etf_code": ["510300"] * 2, "trading_day": ["2026-12-14"] * 2, "code": ["600519", "159900"], "name": ["贵州茅台", "申赎现金"], "quantity": [100, 0],
+                          "substitute_rule": ["允许", "必须"], "is_cash_row": [False, True], "creation_unit": [900000] * 2, "nav": [4.1] * 2, "nav_per_cu": [3690000.0] * 2,
+                          "estimated_cash": [-12.5] * 2})
+    res = _run(tmp_path, M.etf_pcf_map, frame, symbol="510300")
+    by = {e["field"]: e for e in res["evidence"]}
+    assert by["etf_pcf_member_count"]["value"] == 1 and res["extra"]["cash_rows"] == 1
+    assert by["etf_nav"]["value"] == 4.1 and by["etf_estimated_cash"]["value"] == -12.5
+    assert len(_rows_file(tmp_path, res)["rows"]) == 1
+
+
+def test_fund_nav_money_fund_is_not_reported_as_nav(tmp_path):
+    cols = {"code": ["000198"], "date": ["2026-12-13"], "nav": [0.35], "acc_nav": [1.2]}
+    fields = lambda f: {e["field"] for e in _run(tmp_path, M.fund_nav_map, f, symbol="000198")["evidence"]}  # noqa: E731
+    money = fields(pd.DataFrame({**cols, "money_fund": [True]}))
+    assert {"money_fund_income_per_10k", "money_fund_yield_7d"} <= money and "fund_nav" not in money
+    assert "fund_nav" in fields(pd.DataFrame({**cols, "change_pct": [0.1], "money_fund": [False]}))
+
+
+def test_fund_holdings_uses_latest_report_and_previous_year_fallback(monkeypatch, tmp_path):
+    rows = pd.DataFrame({"fund": ["110011"] * 3, "report_date": ["2026-06-30", "2026-09-30", "2026-09-30"], "rank": [1, 1, 2], "code": ["600519"] * 3, "name": ["贵州茅台"] * 3,
+                         "pct_of_nav": [9.0, 8.0, 7.0], "shares_wan": [1.0] * 3, "value_wan": [1.0] * 3})
+    res = _run(tmp_path, M.fund_holdings_map, rows, symbol="110011")
+    assert [e["value"] for e in res["evidence"] if e["field"] == "fund_holding_pct_of_nav"] == [8.0, 7.0]
+    asked = []
+    monkeypatch.setattr(D, "_now", lambda: datetime(2027, 1, 5, tzinfo=TZ_SH))
+    monkeypatch.setattr(P, "fund_holdings", lambda code, year: asked.append(year) or (rows if year == 2026 else rows.iloc[:0]))
+    assert len(D.fund_holdings("110011")) == 3 and asked == [2027, 2026]   # 年初新年度还没披露 → 退到上一年
+    assert len(D.fund_holdings("110011", 2027)) == 0                       # 明说要哪年就给哪年
+
+
+def test_nbs_latest_per_indicator_and_default_start(monkeypatch, tmp_path):
+    frame = pd.DataFrame({"table": ["旧表", "新表", "新表"], "indicator": ["CPI"] * 3, "period": ["2020-12", "2026-10", "2026-11"], "value": [1.0, 2.0, 3.0], "unit": ["%", "%", ""]})
+    values = [e["value"] for e in _run(tmp_path, M.nbs_data_map, frame)["evidence"] if e["field"] == "nbs_value"]
+    assert values == [3.0, 1.0]   # 换过表的旧指标排在后面
+    asked = []
+    monkeypatch.setattr(D, "_now", lambda: datetime(2026, 12, 14, tzinfo=TZ_SH))
+    monkeypatch.setattr(P, "nbs_data", lambda ind, start, end, freq: asked.append(start))
+    D.nbs_data("cpi"), D.nbs_data("gdp"), D.nbs_data("gdp", freq="year"), D.nbs_data("cpi", "2000-01")
+    assert asked == ["2025-01", "2025Q1", "2016", "2000-01"]
+
+
+def test_index_daily_provider_by_code(monkeypatch):
+    asked = []
+    monkeypatch.setattr(P, "index_daily", lambda code, start, end, provider: asked.append((code, provider)))
+    D.index_daily("399001"), D.index_daily("980017"), D.index_daily("000300"), D.index_daily("399001", provider="csi")
+    assert asked == [("399001", "cni"), ("980017", "cni"), ("000300", "csi"), ("399001", "csi")]
+
+
 # ---------- 注册表 ----------
 def test_ported_endpoints_stay_out_of_research_stage_plan():
     eps = [e for e in _reg()["endpoints"] if e.get("mapper_module") == "mappers_astock"]
-    assert len(eps) == 34  # 2026-10-10 删掉和在用源重复的新浪研报、深交所交易日历
+    assert len(eps) == 53  # 2026-10-10 删掉和在用源重复的新浪研报、深交所交易日历后 34 个;2026-12-14 加 v3.11.0 的 19 个
     assert all(e["stages"] == {} and e["compliance"] == "cn-public" and e["module"] in ("astock_ported", "astock_defaults", "em_events") for e in eps)
 
 

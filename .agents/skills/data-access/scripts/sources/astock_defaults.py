@@ -143,3 +143,89 @@ def convertible_bonds(include_delisted=False, stock_code=None):
     if stock_code is not None:
         frame = frame[frame["stock_code"].astype(str) == str(stock_code).strip()].reset_index(drop=True)
     return frame
+
+
+# ---------- a-stock-data v3.11.0 ----------
+def _days_ago(days: int) -> str:
+    return (_now() - timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def market_snapshot(board="all", codes=None):
+    """全市场快照;给 codes(逗号串或列表,带不带 sh/sz/bj 前缀都行)只留这几只。"""
+    frame = P.market_snapshot(board)
+    total, wanted = int(len(frame)), _codes(codes)
+    if codes is not None and not wanted:
+        raise ValueError("codes 为空:不传则返回整个板块")
+    if wanted:
+        keys = frame["code"].astype(str)
+        hit = {c: (keys == c.lower()) | (keys.str[2:] == c) for c in wanted}
+        mask = keys.isin([])
+        for m in hit.values():
+            mask = mask | m
+        frame = frame[mask].reset_index(drop=True)
+        frame.attrs["unmatched_codes"] = [c for c, m in hit.items() if not m.any()]
+    frame.attrs["total_rows"] = total
+    return frame
+
+
+def ths_kline(code, period="day", adjust="", start=None, end=None):
+    """同花顺 K 线:start 缺省 = 日线近一年、周 / 月线近十年、分钟线近 10 天(上游缺省是来源有的全部历史)。"""
+    if start is None:
+        start = _days_ago(365 if period == "day" else 3650 if period in ("week", "month") else 10)
+    return P.ths_kline(code, period, adjust, start, end)
+
+
+def sse_daily_kline(code, start=None, end=None):
+    """上交所行情站日 K:start 缺省 = 近一年。"""
+    return P.sse_daily_kline(code, start if start is not None else _days_ago(365), end)
+
+
+def nbs_data(indicator="cpi", start=None, end=None, freq=None):
+    """国家统计局:start 缺省 = 去年(月度 / 季度)或十年前(年度);gdp / gdp_growth 是季度表。"""
+    if start is None:
+        year = _now().year
+        quarterly = freq == "quarter" or (freq is None and indicator in ("gdp", "gdp_growth"))
+        start = f"{year - 10}" if freq == "year" else f"{year - 1}Q1" if quarterly else f"{year - 1}-01"
+    return P.nbs_data(indicator, start, end, freq)
+
+
+def cny_central_parity(start=None, end=None, pairs=("USD/CNY", "EUR/CNY", "100JPY/CNY", "HKD/CNY")):
+    """人民币中间价:start 缺省 = 近 90 天。pairs=["ALL"] 取全部货币对。"""
+    pairs = [pairs] if isinstance(pairs, str) else list(pairs)
+    return P.cny_central_parity(start if start is not None else _days_ago(90), end, None if pairs == ["ALL"] else tuple(pairs))
+
+
+def shibor_rates(start=None, end=None):
+    return P.shibor_rates(start if start is not None else _days_ago(90), end)
+
+
+def index_daily(index_code, start=None, end=None, provider=None):
+    """官方指数日线:start 缺省 = 近一年;provider 缺省按代码分:399 / 980 开头走国证,其余走中证。"""
+    if provider is None:
+        provider = "cni" if str(index_code).startswith(("399", "980")) else "csi"
+    return P.index_daily(index_code, start if start is not None else _days_ago(365), end, provider)
+
+
+def fund_list(keyword=None):
+    """全部公募基金;给 keyword 只留代码相同或简称里含这个词的(不给则约 3 万条)。"""
+    frame = P.fund_list()
+    total = int(len(frame))
+    if keyword is not None:
+        word = str(keyword).strip()
+        if not word:
+            raise ValueError("keyword 为空:不传则返回全部基金")
+        frame = frame[(frame["code"].astype(str) == word) | frame["name"].astype(str).str.contains(word, regex=False)].reset_index(drop=True)
+    frame.attrs["total_rows"] = total
+    return frame
+
+
+def fund_holdings(code, year=None):
+    """基金前十大重仓:year 缺省 = 今年;今年的季报一期都还没披露时退到去年。"""
+    if year is not None:
+        return P.fund_holdings(code, year)
+    frame = P.fund_holdings(code, _now().year)
+    return frame if len(frame) else P.fund_holdings(code, _now().year - 1)
+
+
+def dragon_tiger_tdx(code, start=None, end=None):
+    return P.dragon_tiger_tdx(code, start if start is not None else _days_ago(90), end)
