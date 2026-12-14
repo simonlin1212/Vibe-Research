@@ -689,27 +689,48 @@ _BAIDU_FIELD = {"市盈率(TTM)": "pe_ttm", "市盈率(静)": "pe_static", "市�
 
 def baidu_valuation_map(result: dict, ctx: dict) -> dict:
     """港美股估值历史(百度股市通):每个指标给最新值 + 点数;全序列另存一份提取 CSV(列 date + 指标),计算历史分位用
-    percentile_rank(history={"history_csv": {"raw_ref": <这条证据的 raw_ref>, "column": "pe_ttm", "date_column": "date"}})。
+    percentile_rank(history={"history_csv": {"raw_ref": <这条证据的 raw_ref>, "column": "pe_ttm", "date_column": "date", "include_latest": true}})。
     源在周末与节假日会延续上一日的值:周末已剔除,节假日仍可能留着重复值。"""
+    from sources.baidu import _canonical_valuation_rows
+
     r = result or {}
     series = r.get("series") or {}
-    if not any((s or {}).get("rows") for s in series.values()):
-        return empty("估值历史为空(" + ("; ".join(f"{k}:{v}" for k, v in (r.get("errors") or {}).items()) or "代码无效 / 源不收录") + ")")
-    cols = [(ind, _BAIDU_FIELD.get(ind, ind)) for ind in series]
-    table: dict = {}
-    for ind, col in cols:
-        for d, v in (series[ind] or {}).get("rows") or []:
-            if to_float(v) is not None:  # 空值不进表:单指标 CSV 的行数 = 点数证据,history_csv 绑定才对得上
-                table.setdefault(str(d)[:10], {})[col] = v
-    lines = ["date," + ",".join(c for _, c in cols)] + [d + "," + ",".join("" if table[d].get(c) is None else str(table[d][c]) for _, c in cols) for d in sorted(table)]
-    ref = extracted(ctx, "\n".join(lines) + "\n", "csv")
-    evs, missing = [], []
-    for ind, col in cols:
-        s = series[ind] or {}
-        rows = [(str(d)[:10], to_float(v)) for d, v in s.get("rows") or [] if to_float(v) is not None]
+    if ctx.get("script") == "baidu_pe_history_3y" and (
+        r.get("period") != "近三年" or r.get("requested_indicators") != ["市盈率(TTM)"] or set(series) - {"市盈率(TTM)"}
+    ):
+        return empty("invalid_request: 三年单序列要求实际 period=近三年、requested_indicators=[市盈率(TTM)] 且无其他指标")
+    accepted, filters, missing = {}, dict(r.get("series_filters") or {}), []
+    errors = r.get("errors") or {}
+    for ind, value in series.items():
+        if ind in errors:
+            continue
+        s = value or {}
+        col = _BAIDU_FIELD.get(ind, ind)
+        try:
+            rows, counts = _canonical_valuation_rows(s.get("rows") or [], drop_weekends=True)
+        except ValueError as e:
+            missing.append({"field": f"{col}_latest", "period": today_str(), "reason": f"{ind} 序列拒收:{e}"})
+            continue
+        filters[ind] = {k: s.get(k, 0) + counts[k] for k in counts}
         if not rows:
             missing.append({"field": f"{col}_latest", "period": today_str(), "reason": f"{ind} 序列为空"})
             continue
+        accepted[ind] = {**s, "rows": rows}
+    for ind, err in errors.items():
+        missing.append({"field": f"{_BAIDU_FIELD.get(ind, ind)}_latest", "period": today_str(), "reason": f"{ind} 取数失败:{str(err)[:120]}"})
+    if not accepted:
+        return out([], missing=missing, status="failed", reason="估值历史无可用规范序列", extra={"period": r.get("period"), "series_filters": filters})
+    cols = [(ind, _BAIDU_FIELD.get(ind, ind)) for ind in accepted]
+    table: dict = {}
+    for ind, col in cols:
+        for d, v in accepted[ind]["rows"]:
+            table.setdefault(d, {})[col] = v
+    lines = ["date," + ",".join(c for _, c in cols)] + [d + "," + ",".join("" if table[d].get(c) is None else str(table[d][c]) for _, c in cols) for d in sorted(table)]
+    ref = extracted(ctx, "\n".join(lines) + "\n", "csv")
+    evs = []
+    for ind, col in cols:
+        s = accepted[ind]
+        rows = s["rows"]
         # 比率类没写单位就是倍；总市值没写单位分不清亿还是万，不给数（第四轮审计 D 范围核实项）
         unit = s.get("unit") or ("倍" if col != "market_cap" else "")
         if not unit:
@@ -718,10 +739,8 @@ def baidu_valuation_map(result: dict, ctx: dict) -> dict:
         last, first = rows[-1], rows[0]
         evs.append(ev(ctx, f"{col}_latest", last[1], unit, last[0], as_of=last[0], raw_ref=ref, note=f"百度股市通 {ind}({r.get('period')});序列在 raw_ref CSV 列 {col}"))
         evs.append(ev(ctx, f"{col}_points", len(rows), "条", f"{first[0]}..{last[0]}", currency="n/a", as_of=last[0], raw_ref=ref,
-                      note=f"已剔除周末 {s.get('dropped_weekend', 0)} 个延续值;节假日可能仍有延续上一日的重复值,算分位时注意"))
-    for ind, err in (r.get("errors") or {}).items():
-        missing.append({"field": f"{_BAIDU_FIELD.get(ind, ind)}_latest", "period": today_str(), "reason": f"{ind} 取数失败:{str(err)[:120]}"})
-    return out(evs, missing=missing, extra={"period": r.get("period"), "csv_columns": [c for _, c in cols]})
+                      note=f"已剔除缺值 {filters[ind]['skipped_missing']} 个、周末 {filters[ind]['dropped_weekend']} 个延续值;节假日可能仍有延续上一日的重复值,算分位时注意"))
+    return out(evs, missing=missing, extra={"period": r.get("period"), "csv_columns": [c for _, c in cols], "series_filters": filters})
 
 
 def fred_map(result: dict, ctx: dict) -> dict:

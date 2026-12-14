@@ -169,13 +169,23 @@ export function validateFetchIntegrity(run: RunView): ValidationResult {
   }
   // raw/ 目录逐文件:必须出现在某次编排器取数的 raw_files 中且 sha 一致
   const knownRaw = new Map<string, string>();
-  for (const e of Object.values(run.ledger)) for (const [name, sha] of Object.entries(e.raw_files ?? {})) knownRaw.set(name, sha);
+  for (const [script, entry] of Object.entries(run.ledger)) for (const [name, sha] of Object.entries(entry.raw_files ?? {})) {
+    if (!name || name !== path.basename(name) || name.includes("\\") || name === "." || name === "..") {
+      errors.push(`账本 ${script} 的 raw_files 名称不是 raw/ 内的文件名:${name}`);
+      continue;
+    }
+    knownRaw.set(name, sha);
+    const file = path.join(run.runDir, "raw", name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) errors.push(`账本记录的 raw/${name} 已不存在(原始产物被删除或改名)`);
+    else if (!stat.isFile()) errors.push(`账本记录的 raw/${name} 不是普通文件`);
+    else if (sha !== sha256File(file)) errors.push(`raw/${name} 内容与账本 sha256 不一致(文件被改写)`);
+  }
   for (const f of listFiles(path.join(run.runDir, "raw"))) {
     const base = path.basename(f);
-    if (fs.lstatSync(f).isSymbolicLink()) { errors.push(`raw/${base} 是符号链接`); continue; }
+    if (!fs.lstatSync(f).isFile()) { errors.push(`raw/${base} 不是普通文件(目录 / 符号链接 / 设备)`); continue; }
     const sha = knownRaw.get(base);
     if (!sha) errors.push(`raw/${base} 未经编排器取数记录(疑似 agent 自写)`);
-    else if (sha !== sha256File(f)) errors.push(`raw/${base} 内容与账本 sha256 不一致(文件被改写)`);
   }
   for (const [script, env] of Object.entries(run.fetch)) {
     const se = validateFetchEnvelope(env);
@@ -347,6 +357,23 @@ export function validateStage(stage: Stage, run: RunView): ValidationResult {
 
   // 5. 语义槽位:必需 calc 的输入必须引用对的证据 / 上游计算,实参值必须等于所引用证据的值与单位
   errors.push(...validateCalcSlots(stage, run, so).errors);
+  // 消费了声明末值绑定的序列结果，就必须进入所属槽位；仅保存的通用计算仍按原参数复算。
+  if (stage === currentPlugin().standardColumnsStage) {
+    const columns = so.standard_columns as Record<string, unknown> | undefined;
+    const upstreamStages = new Set<Stage>();
+    for (const column of currentPlugin().standardColumns) {
+      const id = columns?.[column];
+      const record = typeof id === "string" ? run.calcById.get(id) : undefined;
+      if (!record) continue;
+      const owners = stages().filter(owner => slotsOf(owner, run.region).some(slot =>
+        slot.fn === record.function && slot.bindSeries?.some(binding => Object.hasOwn(binding, "latest"))));
+      if (!owners.length) continue;
+      const listed = owners.filter(owner => ((owner === stage ? so : run.stage(owner))?.calculation_ids ?? []).includes(id as string));
+      if (!listed.length) errors.push(`standard_columns.${column} 引用的 ${id} 没有登记在 ${owners.join(" / ")} 阶段的 calculation_ids 里:序列末值结果必须通过所属槽位检查`);
+      for (const owner of listed) if (owner !== stage) upstreamStages.add(owner);
+    }
+    for (const owner of upstreamStages) errors.push(...validateCalcSlots(owner, run, run.stage(owner)!).errors);
+  }
 
   // 6. 阶段专属
   // 阶段专属校验由**插件贡献**(Plugin.stageValidators):Core 只负责调用,不认识任何具体字段。
@@ -431,7 +458,7 @@ export interface Slot {
    */
   bind?: { arg: string; field: string | readonly string[]; unitArg?: string; fy?: Fy; optional?: boolean }[];
   /** 插件声明序列列名/过滤/日期列;Core 绑定文件、期间与行数,复算再验证解析记录。 */
-  bindSeries?: { arg: string; field: string; column: string; where: Record<string, string>; dateColumn: string }[];
+  bindSeries?: { arg: string; field: string; column: string; where: Record<string, string>; dateColumn: string; latest?: { arg: string; field: string } }[];
   /**
    * 列表实参(形如 [{period, value}, ...])逐项绑定:每一项都必须等于所引用证据里同 period 的那条 value;
    * unitArg == 这些证据的 unit;latestArg == 本次运行同一主体、同一字段证据里 period **字典序最大**的那一期
@@ -445,6 +472,8 @@ export interface Slot {
   samePeriod?: { fields: string[]; fy?: Fy };
   /** 实参常量约束 */
   constArgs?: Record<string, unknown>;
+  /** 可省略的固定实参:显式提供时严格比较类型与值。 */
+  optionalConstArgs?: Record<string, unknown>;
   /** quarterize:按引用证据 field 区分,必须覆盖 requiredGroups */
   distinctBy?: "field";
   requiredGroups?: string[];
@@ -546,10 +575,25 @@ export function validateCalcSlots(stage: Stage, run: RunView, so: StageOutput): 
       for (const b of slot.bindSeries ?? []) {
         const supplied = inputs[b.arg];
         const rec = (r.inputs_resolved as Record<string, Record<string, unknown>> | undefined)?.[b.arg];
-        const matched = evs.filter(e => e.field === b.field && typeof e.raw_ref === "string" && e.raw_ref.startsWith("raw/"));
+        const requiresLatest = Object.hasOwn(b, "latest");
+        const latestRule = b.latest;
+        if (requiresLatest && (!latestRule || typeof latestRule !== "object" || Array.isArray(latestRule) ||
+            typeof latestRule.arg !== "string" || !latestRule.arg.trim() || typeof latestRule.field !== "string" || !latestRule.field.trim())) {
+          errors.push(`${tag}序列实参 ${b.arg} 的 latest 声明无效`);
+          continue;
+        }
+        // 指定角色必须各自唯一；同一个引用 ID 重复列出不产生新的角色。
+        const distinct = [...new Map(evs.map(e => [e.id, e])).values()];
+        const histories = distinct.filter(e => e.field === b.field);
+        const currents = latestRule ? distinct.filter(e => e.field === latestRule.field) : [];
+        if (requiresLatest && (histories.length !== 1 || currents.length !== 1)) {
+          errors.push(`${tag}序列实参 ${b.arg} 的末值绑定要求两类证据引用各自唯一`);
+          continue;
+        }
+        const matched = (requiresLatest ? histories : evs).filter(e => e.field === b.field && typeof e.raw_ref === "string" && e.raw_ref.startsWith("raw/"));
         const hit = matched.some(e => {
           const where = { ...b.where }; // 插件深冻结使用无原型字典;JSON 输入按普通对象比较
-          const spec = { raw_ref: e.raw_ref, column: b.column, where, date_column: b.dateColumn };
+          const spec = { raw_ref: e.raw_ref, column: b.column, where, date_column: b.dateColumn, ...(requiresLatest ? { include_latest: true } : {}) };
           return isDeepStrictEqual(supplied, { history_csv: spec }) &&
             rec?.raw_ref === e.raw_ref && rec?.column === b.column &&
             isDeepStrictEqual(rec?.where, where) && rec?.date_column === b.dateColumn &&
@@ -557,6 +601,24 @@ export function validateCalcSlots(stage: Stage, run: RunView, so: StageOutput): 
             rec?.rows_used === e.value;
         });
         if (!hit) errors.push(`${tag}序列实参 ${b.arg} 必须绑定所引用 ${b.field} 的文件、列 ${b.column}、过滤条件、日期列、期间和行数;禁止内联替代`);
+        if (latestRule) {
+          const history = histories[0], current = currents[0];
+          const latest = rec?.latest as { date?: unknown; value?: unknown } | undefined;
+          const date = latest?.date;
+          const stamp = typeof date === "string" && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : NaN;
+          const validDate = Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === date;
+          const period = typeof rec?.period === "string" ? rec.period.split("..") : [];
+          const value = inputs[latestRule.arg];
+          const identityMatches = ["source", "raw_ref", "symbol", "market"].every(key => {
+            const h = history[key as keyof EvidenceItem], c = current[key as keyof EvidenceItem];
+            return typeof h === "string" && !!h.trim() && h === c;
+          });
+          if (!hit || rec?.include_latest !== true || !identityMatches || !validDate || period.length !== 2 || period[1] !== date || current.period !== date ||
+              typeof value !== "number" || !Number.isFinite(value) || typeof current.value !== "number" || !Number.isFinite(current.value) ||
+              typeof latest?.value !== "number" || !Number.isFinite(latest.value) || !valuesEqual(value, current.value) || !valuesEqual(value, latest.value)) {
+            errors.push(`${tag}序列实参 ${b.arg} 的末值必须与 ${latestRule.arg} 引用的同源、同文件、同主体、同区域、同末日有限值联合绑定`);
+          }
+        }
       }
       for (const b of slot.bindList ?? []) {
         const items = inputs[b.arg];
@@ -589,6 +651,8 @@ export function validateCalcSlots(stage: Stage, run: RunView, so: StageOutput): 
         else if (want && ![...periods][0].startsWith(want)) errors.push(`${tag}引用的期间应为 ${want},实际 ${[...periods][0]}`);
       }
       for (const [k, v] of Object.entries(slot.constArgs ?? {})) if (!valuesEqual(inputs[k], v)) errors.push(`${tag}实参 ${k} 必须为 ${JSON.stringify(v)},实际 ${JSON.stringify(inputs[k])}`);
+      for (const [k, v] of Object.entries(slot.optionalConstArgs ?? {})) if (Object.hasOwn(inputs, k) && inputs[k] !== v)
+        errors.push(`${tag}实参 ${k} 只能省略或为 ${JSON.stringify(v)},实际 ${JSON.stringify(inputs[k])}`);
     }
   }
   return ok(errors);
@@ -700,6 +764,33 @@ export const verifyCalcs: CalcVerifier = (cfg, run) => {
     }
     if (JSON.stringify(r.inputs_resolved ?? {}) !== JSON.stringify(out.inputs_resolved ?? {}))
       errors.push(`${path.basename(c.file)} 复算 inputs_resolved(序列文件 sha256/行数)不一致`);
+    // 容差只用于证据配对。已声明末值绑定的计算还须证明近似实参不会改变数学结果；
+    // 取第一次真实重放的解析末值作对照，不信任记录自报的 latest，也不改变通用 CLI 语义。
+    const bindings = stages()
+      .filter(stage => (run.stage(stage)?.calculation_ids ?? []).includes(r.calculation_id!))
+      .flatMap(stage => slotsOf(stage, run.region))
+      .filter(slot => slot.fn === r.function).flatMap(slot => slot.bindSeries ?? []);
+    for (const binding of bindings) {
+      const latestRule = binding.latest;
+      if (!latestRule || typeof latestRule !== "object" || Array.isArray(latestRule) ||
+          typeof latestRule.arg !== "string" || !latestRule.arg.trim() || typeof latestRule.field !== "string" || !latestRule.field.trim()) continue;
+      const resolved = (out.inputs_resolved as Record<string, Record<string, unknown>> | undefined)?.[binding.arg];
+      const latestValue = (resolved?.latest as { value?: unknown } | undefined)?.value;
+      const supplied = (r.inputs as Record<string, unknown> | undefined)?.[latestRule.arg];
+      if (resolved?.include_latest !== true || typeof latestValue !== "number" || !Number.isFinite(latestValue) ||
+          typeof supplied !== "number" || !Number.isFinite(supplied) || supplied === latestValue || !valuesEqual(supplied, latestValue)) continue;
+      const boundArgs = [...args];
+      boundArgs[1] = JSON.stringify({ ...r.inputs, [latestRule.arg]: latestValue });
+      const bound = spawnSync(cfg.python, [cli, r.function, ...boundArgs], { encoding: "utf8", cwd: cfg.repoRoot, env: fetchEnv(), timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      let canonical: CalcRecord | null = null;
+      try { canonical = JSON.parse(bound.stdout) as CalcRecord; } catch { /* 下方按失败拒收。 */ }
+      if ((bound.status !== 0 && bound.status !== 2) || !canonical?.output) {
+        errors.push(`${path.basename(c.file)} 末值数学结果校验失败:对照复算没有成功返回`);
+        continue;
+      }
+      if (!isDeepStrictEqual(resultProjection(out.output), resultProjection(canonical.output)))
+        errors.push(`${path.basename(c.file)} 末值绑定的近似实参 ${latestRule.arg} 改变数学结果:必须使用解析末值或不改变结果的容差内数值`);
+    }
   }
   return ok(errors);
 };

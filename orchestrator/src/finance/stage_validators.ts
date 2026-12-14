@@ -15,6 +15,16 @@ import { reportPreludeErrors, reportPreludeLines } from "./report_prelude.ts";
 
 type SourceConflictEntry = { field?: string; period?: string; kind?: string; values?: { ref_id?: string }[] };
 
+/** PE 分位列只消费分位回执；登记、同源末值与复算继续由现有槽位检查负责。 */
+function validateValuation(ctx: StageValidationContext): string[] {
+  const columns = ctx.output.standard_columns as Record<string, unknown> | undefined;
+  const id = columns?.pe_ttm_percentile;
+  if (typeof id !== "string" || !id.startsWith("calc-")) return [];
+  const record = (ctx.run as RunView).calcById.get(id);
+  return record?.function === "percentile_rank" ? [] :
+    [`standard_columns.pe_ttm_percentile 引用的 ${id} 必须是 percentile_rank 计算回执`];
+}
+
 /** profile:agent 写的报价判定必须与从证据推导出来的一致(不许自己编一个更好看的) */
 function validateProfile(ctx: StageValidationContext): string[] {
   const run = ctx.run as unknown as RunView;
@@ -62,6 +72,7 @@ function validateRisk(ctx: StageValidationContext): string[] {
 
 export const FINANCE_STAGE_VALIDATORS: Record<string, (ctx: StageValidationContext) => string[]> = {
   profile: validateProfile,
+  valuation: validateValuation,
   risk: validateRisk,
   report: (ctx) => {
     const run = ctx.run as RunView;

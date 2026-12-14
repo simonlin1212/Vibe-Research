@@ -35,8 +35,8 @@ const TS = "2026-08-21T10:00:00+08:00";
 const ev = (id: string, field: string, value: unknown, extra: Record<string, unknown> = {}) => ({ id, symbol: "300308", market: "SZ", field, value, unit: "元", currency: "CNY",
   period: "2026-08-21", as_of: "2026-08-21", source: "tencent", endpoint: "qt", fetched_at: TS, adjustment: "none", raw_ref: null, ...extra });
 const CAL = { session_phase: "non_trading_day", reference_quote_day: "2026-08-21", last_trading_day: "2026-08-21" };
-const PE_PERIOD = "2026-08-20..2026-08-21";
-const PE_SERIES = { raw_ref: "raw/fake_fetch_pe_history.csv", column: "peTTM", where: { tradestatus: "1" }, date_column: "date" };
+const PE_PERIOD = "2026-08-02..2026-08-21";
+const PE_SERIES = { raw_ref: "raw/fake_fetch_pe_history.csv", column: "peTTM", where: { tradestatus: "1" }, date_column: "date", include_latest: true };
 
 const REAL_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CONSTITUTION = "# 测试宪法\n\n1. 只用受控工具。\n";
@@ -63,7 +63,8 @@ const FIELDS: Record<string, { field: string; value: number; unit?: string; peri
   fetch_quote: [{ field: "price", value: 943 }, { field: "total_market_cap", value: 1.0e12 }, { field: "pe_ttm", value: 50, unit: "倍" }],
   fetch_financials: [{ field: "revenue_cum", value: 5e9, period: "2026Q2" }, { field: "net_profit_parent_cum", value: 1.1e9, period: "2026Q2" }, { field: "net_profit_deducted_cum", value: 1e9, period: "2026Q2" }],
   fetch_estimates: [{ field: "eps_consensus_mean", value: 10, period: "FY2026" }, { field: "eps_consensus_mean", value: 20, period: "FY2028" }, { field: "eps_consensus_min", value: 5, period: "FY2028" }, { field: "eps_consensus_max", value: 30, period: "FY2028" }],
-  fetch_pe_history: [{ field: "pe_ttm_traded_history_points", value: 2, unit: "个", period: PE_PERIOD }],
+  fetch_pe_history: [{ field: "pe_ttm_traded_history_points", value: 20, unit: "个", period: PE_PERIOD },
+    { field: "pe_ttm_latest", value: 60, unit: "倍", period: "2026-08-21" }],
 };
 const evId = (s: string, field = s, period = "") => `ev-${crypto.createHash("sha256").update(`${s}|${field}|${period}`).digest("hex").slice(0, 6)}`;
 
@@ -76,14 +77,15 @@ function fakeFetch(failed: string[] = []): FetchExecutor {
       const isFail = failed.includes(s);
       const extra = s === "fetch_quote" ? { is_stale: false, quote_date: "2026-08-21" } : s === "fetch_trade_calendar" ? CAL : s === "fetch_estimates" ? { current_fy: "FY2026", years: ["FY2026", "FY2027", "FY2028"] } : {};
       const spec = FIELDS[s] ?? [{ field: s, value: 1 }];
+      const source = s === "fetch_pe_history" ? "baostock" : "tencent";
       // 每个脚本一份假 raw 响应:证据 raw_ref 指向它,账本 raw_files 登记其 sha(与真实取数一致,满足"每条证据必有 raw_ref"规则)
       const rawName = s === "fetch_pe_history" ? "fake_fetch_pe_history.csv" : `fake_${s}.json`;
       fs.writeFileSync(path.join(cfg.runDir, "raw", rawName), s === "fetch_pe_history"
-        ? "date,peTTM,tradestatus\n2026-08-20,40,1\n2026-08-21,60,1\n" : JSON.stringify({ fake: s }));
+        ? "date,peTTM,tradestatus\n" + Array.from({ length: 20 }, (_, i) => `2026-08-${String(i + 2).padStart(2, "0")},${i + 41},1\n`).join("") : JSON.stringify({ fake: s }));
       const evidence = isFail ? [] : spec.map((x) => ev(evId(s, x.field, x.period ?? ""), x.field, x.value,
-        { raw_ref: `raw/${rawName}`, ...(x.unit ? { unit: x.unit } : {}), ...(x.period ? { period: x.period } : {}), ...(s === "fetch_trade_calendar" ? { market: "CN", symbol: "MARKET", currency: "n/a", adjustment: "not_applicable" } : {}) }));
-      const env = { script: s, symbol: cfg.symbol, market: cfg.market, status: isFail ? "failed" : "ok", fetched_at: TS, primary_source: isFail ? null : "tencent",
-        used_sources: isFail ? [] : ["tencent"], evidence, extra, errors: [], missing: [] };
+        { source, raw_ref: `raw/${rawName}`, ...(x.unit ? { unit: x.unit } : {}), ...(x.period ? { period: x.period } : {}), ...(s === "fetch_trade_calendar" ? { market: "CN", symbol: "MARKET", currency: "n/a", adjustment: "not_applicable" } : {}) }));
+      const env = { script: s, symbol: cfg.symbol, market: cfg.market, status: isFail ? "failed" : "ok", fetched_at: TS, primary_source: isFail ? null : source,
+        used_sources: isFail ? [] : [source], evidence, extra, errors: [], missing: [] };
       writeJson(f, env);
       ledger[s] = { script: s, argv: [], exit_code: isFail ? 3 : 0, duration_ms: 1, status: isFail ? "failed" : "ok", file: `fetch/${s}.json`, sha256: sha256File(f), raw_files: { [rawName]: sha256File(path.join(cfg.runDir, "raw", rawName)) }, started_at: TS, finished_at: TS, stage };
       log("fetch.executed", { script: s });
@@ -121,12 +123,13 @@ const E = (id: string) => ({ ref_type: "evidence" as const, ref_id: id });
 const C = (id: string) => ({ ref_type: "calculation" as const, ref_id: id });
 const CALC = (fn: string, id: string, refs: { ref_type: "evidence" | "calculation"; ref_id: string }[], inputs: Record<string, unknown> = { a: 1 }, out: { value: number | null; unit: string } = { value: 1.5, unit: "倍" }) => ({ calculation_id: id, function: fn, calc_version: "0.2.0", inputs,
   // 复算仍由此状态机测试的替身负责；序列槽位的生产校验必须看到正确的输入元数据。
-  inputs_resolved: fn === "percentile_rank" ? { history: { ...PE_SERIES, period: PE_PERIOD, rows_used: 2 } } : {}, inputs_refs: refs, output: { status: out.value === null ? "not_meaningful" : "ok", value: out.value, unit: out.unit, reason: "", details: {} } });
+  inputs_resolved: fn === "percentile_rank" ? { history: { ...PE_SERIES, period: PE_PERIOD, rows_used: 20, latest: { date: "2026-08-21", value: 60 } } } : {}, inputs_refs: refs, output: { status: out.value === null ? "not_meaningful" : "ok", value: out.value, unit: out.unit, reason: "", details: {} } });
 const cid = (n: number) => `calc-${n.toString(16).padStart(16, "0")}`;
 const QUOTE = { price: evId("fetch_quote", "price"), cap: evId("fetch_quote", "total_market_cap"), pe: evId("fetch_quote", "pe_ttm") };
 const FIN = { rev: evId("fetch_financials", "revenue_cum", "2026Q2"), par: evId("fetch_financials", "net_profit_parent_cum", "2026Q2"), ded: evId("fetch_financials", "net_profit_deducted_cum", "2026Q2") };
 const EST = { m26: evId("fetch_estimates", "eps_consensus_mean", "FY2026"), m28: evId("fetch_estimates", "eps_consensus_mean", "FY2028"), min: evId("fetch_estimates", "eps_consensus_min", "FY2028"), max: evId("fetch_estimates", "eps_consensus_max", "FY2028") };
 const PEH = evId("fetch_pe_history", "pe_ttm_traded_history_points", PE_PERIOD);
+const PEL = evId("fetch_pe_history", "pe_ttm_latest", "2026-08-21");
 /** 计算 id 约定:1-3 quarterize(营收 / 归母 / 扣非),4 latest_quarter,5 ttm_sum,6 ttm_yoy,7 qoq;10 forward_cagr,11 dispersion;20-26 估值 */
 type Ref = { ref_type: "evidence" | "calculation"; ref_id: string };
 type CalcSpec = [string, number, Ref[], Record<string, unknown>, { value: number | null; unit: string }];
@@ -144,7 +147,7 @@ const VAL_CALCS: CalcSpec[] = [
   ["pe_deducted_annualized", 20, [E(QUOTE.cap), C(cid(4))], { total_market_cap: 1.0e12, cap_unit: "元", latest_quarter_deducted_profit: OUT.lq.value, profit_unit: "元" }, OUT.pe],
   ["forward_pe", 21, [E(QUOTE.price), E(EST.m26)], { price: 943, eps_forecast: 10 }, { value: 94.3, unit: "倍" }],
   ["pe_ttm_from_parts", 22, [E(QUOTE.cap), C(cid(5))], { total_market_cap: 1.0e12, cap_unit: "元", ttm_profit: OUT.ttm.value, profit_unit: "元" }, OUT.pe_ttm],
-  ["percentile_rank", 23, [E(PEH), E(QUOTE.pe)], { current: 50, history: { history_csv: PE_SERIES } }, { value: 64.9, unit: "%" }],
+  ["percentile_rank", 23, [E(PEH), E(PEL)], { current: 60, history: { history_csv: PE_SERIES } }, { value: 100, unit: "%" }],
   ["peg", 24, [C(cid(20)), C(cid(10))], { pe: OUT.pe.value, cagr: OUT.cagr.value }, { value: 24.1, unit: "倍" }],
   ["pe_digestion_scenarios", 25, [C(cid(20)), C(cid(10))], { pe: OUT.pe.value, cagr: OUT.cagr.value }, { value: null, unit: "年" }],
   ["forward_vs_ttm_judgement", 26, [C(cid(10)), C(cid(6))], { forward_cagr_value: OUT.cagr.value, ttm_yoy_value: OUT.yoy.value }, { value: -158.6, unit: "百分点" }],
@@ -165,13 +168,13 @@ function goodAgent(stage: Stage, _attempt: number, cfg: RunConfig): void {
   }
   if (stage === "valuation") {
     VAL_CALCS.forEach(([fn, n, refs, inputs, out], i) => writeJson(path.join(R, "calcs", `2${i}_${fn}.json`), CALC(fn, cid(n), refs, inputs, out)));
-    writeJson(path.join(R, "stages", "valuation.json"), { stage, status: "complete", ...base, evidence_ids: [QUOTE.cap, QUOTE.price, PEH], calculation_ids: VAL_CALCS.map(([, n]) => cid(n)),
+    writeJson(path.join(R, "stages", "valuation.json"), { stage, status: "complete", ...base, evidence_ids: [QUOTE.cap, QUOTE.price, PEH, PEL], calculation_ids: VAL_CALCS.map(([, n]) => cid(n)),
       standard_columns: { pe_deducted_x4: cid(20), forward_pe: cid(21), pe_ttm_percentile: cid(23), peg: cid(24), forward_cagr: cid(10), ttm_yoy: cid(6), qoq: cid(7) } });
   }
   if (stage === "risk") writeJson(path.join(R, "stages", "risk.json"), { stage, status: "complete", ...base, counter_evidence: [{ claim: "c", counter: "x", evidence_ids: [QUOTE.price] }],
     decision_points: [{ what_would_change: "a", next_data_point: "b" }, { what_would_change: "a", next_data_point: "b" }, { what_would_change: "a", next_data_point: "b" }], source_conflicts: [] });
   if (stage === "report") {
-    fs.writeFileSync(path.join(R, "report.md"), `# 测试(SZ:300308)研究报告 · 状态:complete\n\n> PE 分位口径：当前值来源 tencent；历史序列来源 tencent；跨来源或不同财务口径的分位仅供对照，不代表同源精确比较。[${cid(23)}]\n\n## 结论摘要\n- ok\n## 事实\n- 现价 943 元(${QUOTE.price})\n## 推断\n## 估值\n- 扣非×4 PE 1.5 倍(${cid(20)})\n## 风险与反证\n## 裁决点\n## 数据缺口\n`);
+    fs.writeFileSync(path.join(R, "report.md"), `# 测试(SZ:300308)研究报告 · 状态:complete\n\n> PE 分位口径：当前值来源 baostock；历史序列来源 baostock；跨来源或不同财务口径的分位仅供对照，不代表同源精确比较。[${cid(23)}]\n\n## 结论摘要\n- ok\n## 事实\n- 现价 943 元(${QUOTE.price})\n## 推断\n## 估值\n- 扣非×4 PE 1.5 倍(${cid(20)})\n## 风险与反证\n## 裁决点\n## 数据缺口\n`);
     writeJson(path.join(R, "stages", "report.json"), { stage, status: "complete", ...base, evidence_ids: [QUOTE.price], calculation_ids: [cid(20), cid(23)] });
   }
 }
@@ -409,7 +412,7 @@ test("happy path:六阶段一次通过 → complete,exit 0,manifest 过 schema",
   assert.ok(r.manifest.stages.every((s) => s.status === "complete" && s.validator_ok && s.attempts === 1));
   assert.equal(runner.calls.length, 6);
   assert.ok(fs.existsSync(path.join(cfg.runDir, "evidence.json")) && fs.existsSync(path.join(cfg.runDir, "calculations.json")) && fs.existsSync(path.join(cfg.runDir, "conflicts.json")));
-  assert.equal(r.manifest.evidence_count, 15);
+  assert.equal(r.manifest.evidence_count, 16);
   assert.equal(Object.keys(r.manifest.fetch_ledger).length, 8);
   // 注入 runner、没有选大脑:不写来源,也不声明执行保障(没有大脑就没有可声明的保障)
   assert.equal(r.manifest.provider, null);

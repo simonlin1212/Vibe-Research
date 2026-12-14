@@ -20,7 +20,7 @@ description: 成长股估值口径手册(A 股为主,US/HK 通用):扣非×4 年
 |---|---|---|---|
 | **扣非×4 年化 PE**(主) | 总市值 ÷ (最新单季扣非净利润 × 4) → `pe_deducted_annualized(total_market_cap, cap_unit, latest_quarter_deducted_profit, profit_unit)` | 抓"当前运行速率",对快速成长股比 TTM 更不滞后 | **必用扣非、不用归母**(单季×4 会把投资收益 / 补助 / 减值等一次性损益放大 4 倍);**季节性**:淡季单季×4 会高估 PE、旺季单季×4 会低估——淡旺季方向只能从**该公司自己的单季序列**判断(earnings-analysis §3),不得套用行业印象;判读时必须写明最新单季是哪个季度与方向性偏差 |
 | 前瞻 PE | 现价 ÷ 一致预期 EPS(FY T 均值)→ `forward_pe(price, eps_forecast)` | 分析师已处理季节性;与扣非×4 对照看"市场在为哪一年定价" | 依赖一致预期质量(机构数 ≥ 3;见 §3) |
-| TTM PE + 历史分位 | 总市值 ÷ 近 4 季净利和 → `pe_ttm_from_parts(...)`,并与数据源 pe_ttm 交叉;分位 `percentile_rank(history={"history_csv": {"raw_ref": <PE 历史 raw 文件>, "column": "peTTM", "where": {"tradestatus": "1"}, "date_column": "date"}}, current=pe_ttm)`(CLI 序列输入形式见 calc/SPEC.md §3;不是把 history_csv / where 当顶层参数) | 历史位置参考;分位 < 20 个有效样本 → not_meaningful | 对快速成长股**滞后偏高**(把利润低的旧季度算进去);只作参考列,不作主判 |
+| TTM PE + 历史分位 | 总市值 ÷ 近 4 季净利和 → `pe_ttm_from_parts(...)`,并与数据源 pe_ttm 交叉;分位 `percentile_rank(history={"history_csv": {"raw_ref": <PE 历史 raw 文件>, "column": "peTTM", "where": {"tradestatus": "1"}, "date_column": "date", "include_latest": true}}, current=fetch_pe_history.pe_ttm_latest)`(CLI 序列输入形式见 calc/SPEC.md §3;不是把 history_csv / where 当顶层参数) | 历史位置参考;分位 < 20 个有效样本 → not_meaningful | 对快速成长股**滞后偏高**(把利润低的旧季度算进去);只作参考列,不作主判 |
 
 T 的定义:T = 当前财年(Asia/Shanghai 当日所在年)。
 
@@ -56,6 +56,7 @@ PEG 是成长性周期股的"便宜陷阱"高发区:周期见顶前 PE 最低(E 
 
 - 四个锚是**情景**,不是预测:报告必须四个一起给,并写明每个情景对应的裁决数据(例如下游资本开支指引、价格 / 租金温度计、排产月度数据)。
 - **30 倍锚三铁律**:① 30x 只乘"已锁 / 近锁"的利润(业绩预告、当年在手订单),**永不乘远期(T+2)共识来做判断**——那是"为永远缺付永续溢价"的数学形式;② 锚跟裁决数据切换:景气延续用 30、减速用 25、重定级用 18–22,切换条件写进裁决点;③ 结论按情景分别表述:"某结论只在 30x 情景成立 / 某结论在 25x 情景也成立"——只描述情景成立条件,**不翻译成仓位或买卖建议**。
+- 历史分位同源合同:同时引用本轮历史 points 与同 CSV/证券/市场/末日的 pe_ttm_latest;港美股用百度近三年单指标 CSV(列 pe_ttm,where {},date_column date,include_latest true)。报价 PE 单独交叉对照,不替代 current。计算包含末日,≤侧计入全部跨日同值;末日有限0/负为 not_meaningful,不回退。缺证、非法序列或重放失败写 gaps;旧回执原样展示不等于新合同重验通过。
 - 历史中枢:本 skill **不给任何公司或行业的 PE 中枢数值**;需要"历史位置"一律用 `fetch_pe_history` 的实测序列经 `percentile_rank` 得出分位,并写明样本期间。
 
 ## 6. 标准产出列(与 SOP §1 valuation 阶段一致)
