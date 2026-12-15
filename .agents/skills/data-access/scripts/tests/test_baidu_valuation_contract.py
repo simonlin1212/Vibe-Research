@@ -119,6 +119,12 @@ def test_baidu_finite_nonpositive_last_value_is_not_replaced(tmp_path, last):
     assert (value["value"], value["period"]) == (last, "2026-10-09")
 
 
+def assert_missing_latest(result, day):
+    assert all(e["field"] != "pe_ttm_latest" for e in result["evidence"])
+    assert [(m["field"], m["period"]) for m in result["missing"]] == [("pe_ttm_latest", day)]
+    assert result["missing"][0]["reason"]
+
+
 def test_source_filters_are_disjoint_and_mapper_preserves_source_counters(monkeypatch, tmp_path):
     rows = [["2026-10-08", "1,010.5"], ["2026-10-09", 2], ["2026-10-10", None], ["2026-10-11", 3], ["2026-10-12", "--"]]
     mock_http(monkeypatch, {PE: rows})
@@ -128,7 +134,7 @@ def test_source_filters_are_disjoint_and_mapper_preserves_source_counters(monkey
     assert s["skipped_missing"] == 2 and s["dropped_weekend"] == 1
     result, _ = mapped(tmp_path, source)
     fields = {e["field"]: e for e in result["evidence"]}
-    assert fields["pe_ttm_latest"]["period"] == "2026-10-09"
+    assert_missing_latest(result, "2026-10-12")
     assert fields["pe_ttm_points"]["value"] == 2
     assert result["extra"]["series_filters"][PE] == {"skipped_missing": 2, "dropped_weekend": 1}
     assert "缺值 2" in fields["pe_ttm_points"]["note"] and "周末 1" in fields["pe_ttm_points"]["note"]
@@ -139,7 +145,17 @@ def test_direct_mapper_missing_values_add_to_retained_counts(tmp_path):
     data["series"][PE].update(skipped_missing=3, dropped_weekend=2)
     result, _ = mapped(tmp_path, data)
     assert result["extra"]["series_filters"][PE] == {"skipped_missing": 5, "dropped_weekend": 2}
-    assert next(e for e in result["evidence"] if e["field"] == "pe_ttm_latest")["period"] == "2026-10-08"
+    assert_missing_latest(result, "2026-10-12")
+
+
+@pytest.mark.parametrize("missing", [None, "", "-", "--"])
+def test_direct_mapper_missing_friday_before_weekend_keeps_history_only(tmp_path, missing):
+    rows = [["2026-10-11", 99], ["2026-10-09", missing], ["2026-10-08", 10], ["2026-10-10", None]]
+    result, raws = mapped(tmp_path, payload(rows))
+    assert_missing_latest(result, "2026-10-09")
+    assert [(e["field"], e["value"]) for e in result["evidence"]] == [("pe_ttm_points", 1)]
+    assert (tmp_path / raws[0]["raw_ref"]).read_text().splitlines() == ["date,pe_ttm", "2026-10-08,10.0"]
+    assert result["extra"]["series_filters"][PE] == {"skipped_missing": 2, "dropped_weekend": 1}
 
 
 @pytest.mark.parametrize("value", ["1,,2", "1e,2", ",12", "12,", "1,23", "1234,567", "1,234.5,6", "1,234e,2"])
@@ -181,11 +197,20 @@ def test_direct_mapper_filters_residual_weekends_and_accumulates_disjoint_counts
     fields = {e["field"]: e for e in result["evidence"]}
     csv_rows = list(csv.DictReader(io.StringIO((tmp_path / raws[0]["raw_ref"]).read_text())))
     assert csv_rows == [{"date": "2026-10-09", "pe_ttm": "10.0"}]
-    assert fields["pe_ttm_latest"]["value"] == 10 and fields["pe_ttm_latest"]["period"] == "2026-10-09"
+    assert_missing_latest(result, "2026-10-12")
     assert fields["pe_ttm_points"]["value"] == 1
     assert fields["pe_ttm_points"]["period"] == "2026-10-09..2026-10-09"
     assert result["extra"]["series_filters"][PE] == {"skipped_missing": 5, "dropped_weekend": 3}
     assert "缺值 5" in fields["pe_ttm_points"]["note"] and "周末 3" in fields["pe_ttm_points"]["note"]
+
+
+def test_missing_weekday_without_history_still_fails_with_dated_gap(monkeypatch, tmp_path):
+    mock_http(monkeypatch, {PE: [["2026-10-09", None], ["2026-10-10", 10]]})
+    with _http.capture(str(tmp_path), "baidu", "valuation_history_global"):
+        source = baidu.valuation_history_global("AAPL", indicators=PE, period="近三年")
+    result, raws = mapped(tmp_path, source)
+    assert result["status"] == "failed" and not result["evidence"] and not raws
+    assert_missing_latest(result, "2026-10-09")
 
 
 def test_direct_mapper_all_filtered_rows_fail_without_csv_and_retain_counts(tmp_path):

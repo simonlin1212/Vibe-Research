@@ -981,20 +981,19 @@ for (const region of [undefined, "US", "HK"] as const) {
 /** 专用端点的离线合同夹具：HTTP 替身，其余 source/mapper/capture/信封均走真实代码。
  * 日期为合成标签；近三年是请求合同，不证明实源、完整三年覆盖或官方交易日历。
  */
-function dedicatedGlobalSeriesFixture(region: "US" | "HK") {
-  const d = tmpRun();
+function fetchGlobalSeries(d: string, region: "US" | "HK", tail: [string, number | string | null][]) {
   const symbol = region === "US" ? "AAPL" : "00700";
   const python = loadProductConfig(REPO, { env: process.env }).python ?? process.env.VRA_PYTHON ?? "python3";
   const script = "baidu_pe_history_3y";
   const source = `import json, sys
 from types import SimpleNamespace
-scripts, run_dir, symbol = sys.argv[1:]
+scripts, run_dir, symbol, tail = sys.argv[1:]
 sys.path.insert(0, scripts)
 import fetch_endpoint
 from sources import _http
 PE = "市盈率(TTM)"
 rows = [["2026-09-" + day, 10] for day in ["02", "03", "04", "08", "09", "10", "11", "14", "15", "16", "17", "18", "21", "22", "23", "24", "25", "28", "29", "30"]]
-rows += [["2026-10-03", 10], ["2026-10-04", None]]
+rows += json.loads(tail)
 calls = []
 def get(url, params=None, **kwargs):
     calls.append(params.copy())
@@ -1002,35 +1001,33 @@ def get(url, params=None, **kwargs):
     return SimpleNamespace(content=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, url=url, json=lambda: body, raise_for_status=lambda: None)
 _http._session = lambda _: SimpleNamespace(get=get)
 sys.argv = ["fetch_endpoint.py", "--endpoint", "baidu_pe_history_3y", "--symbol", symbol, "--out-dir", run_dir, "--args", json.dumps({"period": "近三年", "indicators": PE})]
+exit_code = 0
 try:
     fetch_endpoint.main()
 except SystemExit as ex:
-    assert ex.code == 0, ex.code
+    exit_code = ex.code
 assert len(calls) == 1, calls
 request = calls[0]
 assert request["query"] == request["tag"] == PE
 assert request["chart_select"] == "近三年" and request["resource_id"] == "51171"
 assert request["market"] == ("us" if symbol == "AAPL" else "hk") and request["code"] == symbol
+sys.exit(exit_code)
 `;
   const startedAt = new Date().toISOString(), started = performance.now();
-  const generated = spawnSync(python, ["-c", source, path.join(REPO, ".agents", "skills", "data-access", "scripts"), d, symbol], { encoding: "utf8", cwd: REPO });
+  const generated = spawnSync(python, ["-c", source, path.join(REPO, ".agents", "skills", "data-access", "scripts"), d, symbol, JSON.stringify(tail)], { encoding: "utf8", cwd: REPO });
   const durationMs = Math.round(performance.now() - started), finishedAt = new Date().toISOString();
-  assert.equal(generated.status, 0, generated.stdout + generated.stderr);
+  assert.ok(generated.status === 0 || generated.status === 2, generated.stdout + generated.stderr);
   const file = path.join(d, "fetch", `${script}.json`);
   const fetched = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.deepEqual(JSON.parse(generated.stdout), fetched);
   assert.equal(fetched.extra.period, "近三年");
   assert.deepEqual(fetched.extra.csv_columns, ["pe_ttm"]);
-  assert.deepEqual(fetched.extra.series_filters["市盈率(TTM)"], { skipped_missing: 1, dropped_weekend: 1 });
   const raws = fetched.extra.raw_files as string[];
   assert.equal(raws.length, 2, "保留 HTTP 原件和单序列提取 CSV");
   const evidence = fetched.evidence as ReturnType<typeof ev>[];
   const history = evidence.find(e => e.field === "pe_ttm_points")!;
-  const current = evidence.find(e => e.field === "pe_ttm_latest")!;
-  assert.equal(evidence.length, 2);
+  const current = evidence.find(e => e.field === "pe_ttm_latest");
   assert.equal(history.value, 20); assert.equal(history.period, "2026-09-02..2026-09-30");
-  assert.equal(current.value, 10); assert.equal(current.period, "2026-09-30");
-  for (const key of ["source", "raw_ref", "symbol", "market"] as const) assert.equal(current[key], history[key]);
   const csv = fs.readFileSync(path.join(d, history.raw_ref), "utf8").trim().split(/\r?\n/);
   assert.equal(csv[0], "date,pe_ttm"); assert.equal(csv.length, 21);
   assert.ok(csv.slice(1).every(line => /^2026-09-\d{2},10(?:\.0)?$/.test(line)));
@@ -1040,22 +1037,67 @@ assert request["market"] == ("us" if symbol == "AAPL" else "hk") and request["co
     raw_files: Object.fromEntries(raws.map(ref => [path.basename(ref), sha256File(path.join(d, ref))])), started_at: startedAt, finished_at: finishedAt, stage: "valuation" };
   saveLedger(d, ledger);
   const cfg = makeConfig({ symbol, market: region, repoRoot: REPO, runId: "dedicated-global-series", python, runDir: d });
-  const reload = () => loadRun(d, undefined, { plan: { valuation: { required: [script], optional: [] } }, critical: [], endpoints: {}, region });
+  const reload = () => loadRun(d, undefined, { plan: cfg.stagePlan, critical: cfg.criticalScripts, endpoints: cfg.endpoints, region });
+  const ids = current ? [history.id, current.id] : [history.id];
   const calculate = (value: number) => {
     const inputs = { history: { history_csv: { raw_ref: history.raw_ref, column: "pe_ttm", where: {}, date_column: "date", include_latest: true } }, current: value };
-    const result = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify(inputs), "--run-dir", d, "--evidence", history.id, current.id], { encoding: "utf8" });
+    const result = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify(inputs), "--run-dir", d, "--evidence", ...ids], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const record = JSON.parse(result.stdout);
-    const stage: StageOutput = { stage: "valuation", status: "incomplete", summary: "离线专用合同合成资料", evidence_ids: [history.id, current.id], calculation_ids: [record.calculation_id],
+    const stage: StageOutput = { stage: "valuation", status: "incomplete", summary: "离线专用合同合成资料", evidence_ids: ids, calculation_ids: [record.calculation_id],
       gaps: ["forward_pe", "pe_ttm_from_parts", "peg", "pe_digestion_scenarios", "forward_vs_ttm_judgement"].map(o => gap(o)),
       standard_columns: { pe_deducted_x4: "未获取:本区域不适用", forward_pe: "未获取:合成缺口", pe_ttm_percentile: record.calculation_id, peg: "未获取:合成缺口", forward_cagr: "未获取:合成缺口", ttm_yoy: "未获取:合成缺口", qoq: "未获取:本区域不适用" } };
     writeJson(path.join(d, "calcs", "bound.json"), record); writeJson(path.join(d, "stages", "valuation.json"), stage);
     return { record, stage, run: reload() };
   };
-  return { d, cfg, current, calculate, reload };
+  return { d, cfg, history, current, fetched, calculate, reload };
+}
+
+function dedicatedGlobalSeriesFixture(region: "US" | "HK") {
+  const f = fetchGlobalSeries(tmpRun(), region, [["2026-10-03", 10], ["2026-10-04", null]]);
+  const { current, history, fetched } = f;
+  assert.equal(fetched.status, "ok");
+  assert.deepEqual(fetched.extra.series_filters["市盈率(TTM)"], { skipped_missing: 1, dropped_weekend: 1 });
+  assert.equal(fetched.evidence.length, 2);
+  assert.ok(current);
+  assert.equal(current.value, 10); assert.equal(current.period, "2026-09-30");
+  for (const key of ["source", "raw_ref", "symbol", "market"] as const) assert.equal(current[key], history[key]);
+  return { ...f, current };
 }
 
 for (const region of ["US", "HK"] as const) {
+  for (const [value, weekend] of [[null, false], ["", false], ["-", false], ["--", false], [null, true]] as const) {
+    test(`百度 PE ${region} 末日缺值 ${JSON.stringify(value)}${weekend ? " 后接周末" : ""}：20 个正样本也不能回退计算分位`, () => {
+      const d = tmpRun();
+      try {
+        const tail: [string, string | number | null][] = [["2026-10-02", value]];
+        if (weekend) tail.push(["2026-10-03", 10], ["2026-10-04", null]);
+        const f = fetchGlobalSeries(d, region, tail);
+        assert.equal(f.fetched.status, "partial");
+        assert.equal(f.fetched.evidence.length, 1);
+        assert.equal(f.current, undefined);
+        assert.deepEqual(f.fetched.extra.series_filters["市盈率(TTM)"], weekend
+          ? { skipped_missing: 2, dropped_weekend: 1 } : { skipped_missing: 1, dropped_weekend: 0 });
+        assert.deepEqual(f.fetched.missing.map((m: { field: string; period: string }) => [m.field, m.period]), [["pe_ttm_latest", "2026-10-02"]]);
+
+        // 即使手动把旧末值传给通用计算，真实回执也不能进入估值列。
+        const { record, stage, run } = f.calculate(10);
+        assert.equal(record.inputs_resolved.history.latest.date, "2026-09-30");
+        assert.equal(record.output.value, 100);
+        assert.match(validateStage("valuation", run).errors.join("\n"), /field=pe_ttm_latest/);
+
+        fs.rmSync(path.join(d, "calcs", "bound.json"));
+        writeJson(path.join(d, "stages", "valuation.json"), { ...stage, calculation_ids: [],
+          gaps: [...stage.gaps, gap("percentile_rank", "upstream_missing")],
+          standard_columns: { ...(stage.standard_columns as object), pe_ttm_percentile: "未获取:末日 PE 缺失" } });
+        const missing = f.reload();
+        assert.deepEqual(validateStage("valuation", missing).errors, []);
+        assert.deepEqual(verifyCalcs(f.cfg, missing).errors, []);
+        assert.equal(deriveStageStatus("valuation", true, false, missing), "incomplete");
+      } finally { fs.rmSync(d, { recursive: true, force: true }); }
+    });
+  }
+
   test(`B01-R2 T03 ${region}:专用三年单序列合同与独立前瞻并列，完整阶段校验及真实回放通过`, () => {
     const f = dedicatedGlobalSeriesFixture(region);
     try {

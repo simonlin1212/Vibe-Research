@@ -15,8 +15,8 @@ VALUATION_INDICATORS = ("市盈率(TTM)", "市盈率(静)", "市净率", "市现
 VALUATION_PERIODS = ("近一年", "近三年", "全部")
 
 
-def _canonical_valuation_rows(rows, *, drop_weekends: bool) -> tuple[list[list], dict[str, int]]:
-    """先校验全部日期/数值，再过滤明确缺值与周末；不覆盖原行，不去重同值。"""
+def _canonical_valuation_rows(rows, *, drop_weekends: bool) -> tuple[list[list], dict[str, int], str | None, bool]:
+    """先校验全部日期/数值，按周末规则确定末日及其缺值状态，历史序列只保留有效点。"""
     if not isinstance(rows, list):
         raise ValueError("invalid_row: rows 必须是列表")
     seen: set[str] = set()
@@ -52,19 +52,26 @@ def _canonical_valuation_rows(rows, *, drop_weekends: bool) -> tuple[list[list],
         parsed.append((day, number))
     kept = []
     counts = {"skipped_missing": 0, "dropped_weekend": 0}
-    for day, parsed_value in parsed:
+    latest_weekday = None
+    latest_missing = False
+    for day, parsed_value in sorted(parsed, key=lambda r: r[0]):
+        weekend = drop_weekends and date.fromisoformat(day).weekday() >= 5
+        if not weekend:
+            latest_weekday, latest_missing = day, parsed_value is None
+        # 周末的缺值仍只计入 skipped_missing，避免重复计数。
         if parsed_value is None:
             counts["skipped_missing"] += 1
-        elif drop_weekends and date.fromisoformat(day).weekday() >= 5:
+        elif weekend:
             counts["dropped_weekend"] += 1
         else:
             kept.append([day, parsed_value])
-    return sorted(kept, key=lambda r: r[0]), counts
+    return kept, counts, latest_weekday, latest_missing
 
 
 def valuation_history_global(symbol: str, market: str = "US", indicators: str = "市盈率(TTM),市净率,总市值", period: str = "近一年") -> dict:
     """百度股市通港股 / 美股估值历史(opendata resource_id=51171,零鉴权):每个指标一次请求。
     🔴 港股序列按自然日给点、周六日沿用前一个值 —— 这里去掉周六日;港股公众假期没有日历可查,仍会出现沿用前值的点(note 里写明)。
+    市盈率(TTM) 另存 latest_weekday 和 latest_missing，末日缺值时不能用历史末行替代。
     {market, symbol, period, requested_indicators, series: {指标: {unit, rows, dropped_weekend, skipped_missing}}, series_filters: {指标: 过滤计数}, errors: {指标: 原因}}"""
     from sources._http import assert_us_ticker, norm_hk
     if period not in VALUATION_PERIODS:
@@ -87,13 +94,15 @@ def valuation_history_global(symbol: str, market: str = "US", indicators: str = 
             errors[ind] = f"{type(e).__name__}: {str(e)[:120]}"
             continue
         try:
-            rows, counts = _canonical_valuation_rows(body, drop_weekends=True)
+            rows, counts, latest_weekday, latest_missing = _canonical_valuation_rows(body, drop_weekends=True)
         except ValueError as e:
             errors[ind] = str(e)
             continue
         filters[ind] = counts
-        if rows:
+        if rows or (ind == "市盈率(TTM)" and latest_missing):
             series[ind] = {"unit": info[0].get("unit") or "", "rows": rows, **counts}
+            if ind == "市盈率(TTM)":
+                series[ind].update(latest_weekday=latest_weekday, latest_missing=latest_missing)
         else:
             errors[ind] = "过滤后无可用序列" if body else "源返回空序列"
     return {"market": market, "symbol": code, "period": period, "requested_indicators": wanted, "series": series, "series_filters": filters, "errors": errors}

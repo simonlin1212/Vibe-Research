@@ -707,15 +707,19 @@ def baidu_valuation_map(result: dict, ctx: dict) -> dict:
         s = value or {}
         col = _BAIDU_FIELD.get(ind, ind)
         try:
-            rows, counts = _canonical_valuation_rows(s.get("rows") or [], drop_weekends=True)
+            rows, counts, latest_weekday, latest_missing = _canonical_valuation_rows(s.get("rows") or [], drop_weekends=True)
         except ValueError as e:
             missing.append({"field": f"{col}_latest", "period": today_str(), "reason": f"{ind} 序列拒收:{e}"})
             continue
         filters[ind] = {k: s.get(k, 0) + counts[k] for k in counts}
+        # 源层可能已过滤掉末日缺值行。直接传入原始行时沿用相同的末日规则。
+        pe_day = (s.get("latest_weekday") or latest_weekday) if col == "pe_ttm" else None
         if not rows:
-            missing.append({"field": f"{col}_latest", "period": today_str(), "reason": f"{ind} 序列为空"})
+            missing.append({"field": f"{col}_latest", "period": pe_day or today_str(), "reason": f"{ind} 序列为空"})
             continue
         accepted[ind] = {**s, "rows": rows}
+        if col == "pe_ttm":
+            accepted[ind].update(latest_weekday=pe_day, latest_missing=latest_missing or s.get("latest_missing", False))
     for ind, err in errors.items():
         missing.append({"field": f"{_BAIDU_FIELD.get(ind, ind)}_latest", "period": today_str(), "reason": f"{ind} 取数失败:{str(err)[:120]}"})
     if not accepted:
@@ -737,7 +741,10 @@ def baidu_valuation_map(result: dict, ctx: dict) -> dict:
             missing.append({"field": f"{col}_latest", "period": today_str(), "reason": f"{ind} 源没有给单位，量级不明"})
             continue
         last, first = rows[-1], rows[0]
-        evs.append(ev(ctx, f"{col}_latest", last[1], unit, last[0], as_of=last[0], raw_ref=ref, note=f"百度股市通 {ind}({r.get('period')});序列在 raw_ref CSV 列 {col}"))
+        if col == "pe_ttm" and (s["latest_missing"] or s["latest_weekday"] != last[0]):
+            missing.append({"field": "pe_ttm_latest", "period": s["latest_weekday"], "reason": f"{ind} 末日缺值，不能使用更早的历史值"})
+        else:
+            evs.append(ev(ctx, f"{col}_latest", last[1], unit, last[0], as_of=last[0], raw_ref=ref, note=f"百度股市通 {ind}({r.get('period')});序列在 raw_ref CSV 列 {col}"))
         evs.append(ev(ctx, f"{col}_points", len(rows), "条", f"{first[0]}..{last[0]}", currency="n/a", as_of=last[0], raw_ref=ref,
                       note=f"已剔除缺值 {filters[ind]['skipped_missing']} 个、周末 {filters[ind]['dropped_weekend']} 个延续值;节假日可能仍有延续上一日的重复值,算分位时注意"))
     return out(evs, missing=missing, extra={"period": r.get("period"), "csv_columns": [c for _, c in cols], "series_filters": filters})
