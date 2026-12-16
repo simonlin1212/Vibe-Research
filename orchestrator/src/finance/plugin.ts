@@ -318,7 +318,10 @@ export const FINANCE_PLUGIN: Plugin = {
       ] },
       { title: "2. 关键数据", blocks: [
         // ⚠️ 不含 report:它引用的 id 多且多为重复,放进来会把 40 条上限挤满(沿用重构前的行为)
-        { kind: "evidenceTable", stages: ["profile", "financials", "estimates", "valuation", "risk"] },
+        { kind: "evidenceTable", stages: ["profile", "financials", "estimates", "valuation", "risk"], publicNumbers: [
+          { script: "fetch_financials", fields: ["net_profit_parent_cum", "net_profit_deducted_cum", "revenue_cum"], units: ["元"] },
+          { script: "global_financials_pit", fields: ["net_profit_parent_cum", "revenue_cum", "net_profit_parent_quarter", "revenue_quarter"], units: ["元", "港元", "美元"] },
+        ] },
         { kind: "stageSummaries", stages: ["financials", "estimates", "valuation"], caption: "阶段摘要(数值以证据 / 计算 id 为准):" },
         { kind: "standardColumnsTable" },
       ] },

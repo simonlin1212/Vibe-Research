@@ -412,3 +412,54 @@ withLock(P, () => {
   assert.equal(idx.companies["SZ:300308"]?.last_run_id, "kv1", "这次归档的那项也在");
   assert.equal(fs.existsSync(`${idxPath}.lock`), false, "锁用完放掉");
 });
+
+test("归档只在已声明的公开数值单元格和已登记计算编号内保留连续数字", () => {
+  const { cfg, manifest, ledger } = fakeRun();
+  try {
+    const file = (name: string) => path.join(cfg.runDir, name);
+    const amount = 18_000_000_000;
+    const id = "calc-" + amount + "abcde";
+    const phone = "13800138000";
+    const script = "fetch_financials";
+    const profile = JSON.parse(fs.readFileSync(file("fetch/fetch_profile.json"), "utf8"));
+    const ev = { ...profile.evidence[1], id: "ev-amount", field: "net_profit_parent_cum", value: amount, raw_ref: "raw/b.json" };
+    writeJson(file(ev.raw_ref), { amount });
+    const target = "fetch/" + script + ".json";
+    writeJson(file(target), { ...profile, script, evidence: [ev] });
+    const entry = { ...(ledger.fetch_profile as object), script, file: target, sha256: sha256File(file(target)),
+      raw_files: { "b.json": sha256File(file(ev.raw_ref)) }, stage: "financials" };
+    writeJson(file("fetch/_ledger.json"), { ...ledger, [script]: entry });
+    writeJson(file("stages/financials.json"), { stage: "financials", status: "complete", evidence_ids: [ev.id], summary: "联系电话 " + phone });
+    writeJson(file("calcs/02_y.json"), { calculation_id: id, function: "ttm_sum", output: { status: "ok", value: amount } });
+    writeJson(file("stages/valuation.json"), { stage: "valuation", status: "complete",
+      standard_columns: { example: id, unknown: "calc-" + phone + "abcde", contact: phone } });
+
+    const keep = archiveRun(cfg, loadRun(cfg.runDir), manifest);
+    for (const text of [fs.readFileSync(keep.runFile, "utf8"), fs.readFileSync(keep.latestFile, "utf8"), recallKnowledge(cfg)?.text ?? ""]) {
+      assert.ok(text.includes("| " + amount + " |") && text.includes("| example | " + id + " |"));
+      assert.ok(!text.includes(phone));
+    }
+    const removed = () => archiveRun(cfg, loadRun(cfg.runDir), manifest).gateRemoved.some(line => line.includes(ev.id));
+    for (const change of [
+      { value: phone }, { field: "contact" }, { unit: "text" }, { raw_ref: null }, { raw_ref: " " },
+      { raw_ref: "raw/a.json" }, { source: "电话 " + phone }, { period: "api_key=demo" }, { source: "test@example.org" },
+    ]) {
+      writeJson(file(target), { ...profile, script, evidence: [{ ...ev, ...change }] });
+      assert.ok(removed(), JSON.stringify(change));
+    }
+    writeJson(file(target), { ...profile, script, evidence: [ev] });
+    writeJson(file("fetch/_ledger.json"), ledger);
+    assert.ok(removed());
+    // 同一个脚本也会给出单季值，按报告币种归档。
+    fs.unlinkSync(file(target));
+    const global = "global_financials_pit";
+    const quarterly = { ...ev, id: "ev-quarter", field: "revenue_quarter", unit: "美元", currency: "USD" };
+    const fileName = "fetch/" + global + ".json";
+    writeJson(file(fileName), { ...profile, script: global, evidence: [quarterly] });
+    writeJson(file("fetch/_ledger.json"), { ...ledger, [global]: { ...entry, script: global, file: fileName, sha256: sha256File(file(fileName)) } });
+    writeJson(file("stages/financials.json"), { stage: "financials", status: "complete", evidence_ids: [quarterly.id] });
+    archiveRun(cfg, loadRun(cfg.runDir), manifest);
+    assert.ok(recallKnowledge(cfg)?.text.includes("| revenue_quarter | " + amount + " | 美元 |"));
+    assert.equal(sensitiveHits([phone, id, "api_key=demo", "secret:demo", "x@example.org"].join("\n")).length, 5);
+  } finally { fs.rmSync(cfg.repoRoot, { recursive: true, force: true }); }
+});
