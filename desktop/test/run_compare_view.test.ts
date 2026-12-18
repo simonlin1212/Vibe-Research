@@ -181,6 +181,14 @@ test("本周对比周报:近 7 天、已结束、正式研究、同一对象同�
   assert.deepEqual(weeklyGroups([item({ run_id: "a1" }), item({ run_id: "a2", started_at: null })], NOW), [], "开始时间读不到的不算本周");
 });
 
+const instantRun = (at: string) => ({ started_at: at, finished_at: at, duration_s: 0, agent_s: 0 });
+
+// 两端分别取当地偏移量，跨夏令时的同一窗口两端可能不同。
+const localDay = (iso: string) => {
+  const date = new Date(iso);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+};
+
 // 固定绝对时刻：普通窗口及两次夏令时切换都恰为 168 小时；三种 TZ 进程应选出相同集合。
 for (const { label, from, now } of [
   { label: "普通窗口", from: "2026-10-02T04:00:00.000Z", now: "2026-10-09T04:00:00.000Z" },
@@ -199,12 +207,15 @@ for (const { label, from, now } of [
     ];
     assert.deepEqual(weeklyGroups(rows, end), [{ run_id: "now", label: "贵州茅台（600519）", count: 2 }]);
     const out = weeklyCompareMarkdown([{ label: "窗口", res: { run_id: "now", omitted: 0, runs: [
-      run({ run_id: "from", started_at: from }), codex({ run_id: "now", started_at: now }),
-      run({ run_id: "before", started_at: before, engine: { provider: "api", version: null, model: "outside-before" } }),
-      run({ run_id: "after", started_at: after, engine: { provider: "api", version: null, model: "outside-after" } }),
+      run({ run_id: "from", ...instantRun(from) }), codex({ run_id: "now", ...instantRun(now) }),
+      run({ run_id: "before", ...instantRun(before), engine: { provider: "api", version: null, model: "outside-before" } }),
+      run({ run_id: "after", ...instantRun(after), engine: { provider: "api", version: null, model: "outside-after" } }),
     ] } }], end, st);
     assert.ok(out);
     assert.equal(out.count, 1);
+    const range = `${localDay(from)} 至 ${localDay(now)}`;
+    assert.equal(out.title, `本周各家 Agent 研究对比（${range}）`);
+    assert.ok(out.markdown.includes(`近 7 天（${range}）`));
     assert.ok(out.markdown.includes("| 研究过程 | Claude Code | Codex 订阅（这次） |"));
     assert.doesNotMatch(out.markdown, /outside-before|outside-after/);
   });
@@ -216,7 +227,7 @@ test("本周对比周报:标题和正文日期按浏览器本地日历显示", (
     const localNow = new Date(2026, 0, 9, hour, 30).getTime();
     const at = new Date(localNow).toISOString();
     const out = weeklyCompareMarkdown([{ label: "本地日期", res: { run_id: "cc-1", omitted: 0,
-      runs: [run({ started_at: at }), codex({ started_at: at })],
+      runs: [run(instantRun(at)), codex(instantRun(at))],
     } }], localNow, st);
     assert.ok(out);
     assert.equal(out.title, "本周各家 Agent 研究对比（2026-01-02 至 2026-01-09）");
