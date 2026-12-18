@@ -110,7 +110,7 @@ def _make_run_dir(tmp_path, values=None):
     raw.mkdir()
     values = values or list(range(1, 26))
     rows = ["date,peTTM,tradestatus"] + [f"2025-01-{i:02d},{v},1" for i, v in enumerate(values, 1)] + ["2025-02-01,999,0"]
-    (raw / "pe.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (raw / "pe.csv").write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -468,7 +468,7 @@ def test_inline_and_json_history_preserve_frozen_identity_and_record(tmp_path):
     raw.mkdir()
     rows = [{"date": f"2025-01-{i:02d}", "open": i + 1, "close": i + 1, "high": i + 2, "low": i, "volume": 1000}
             for i in range(1, 26)]
-    (raw / "prices.json").write_text(json.dumps({"rows": rows}, separators=(",", ":")) + "\n")
+    (raw / "prices.json").write_text(json.dumps({"rows": rows}, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
     columns = {n: n for n in ("date", "open", "close", "high", "low", "volume")}
     args = {"klines": {"history_json": {"raw_ref": "raw/prices.json", "rows_path": "rows", "columns": columns}}}
     out = cli.run("technical_indicators", args, ["ev-aaaaaa"], run_dir=str(tmp_path))
