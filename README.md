@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow"></a>
-  <a href="CHANGELOG.md"><img alt="源码版本 v2.3.0" src="https://img.shields.io/badge/source-v2.3.0-F35D2B"></a>
+  <a href="CHANGELOG.md"><img alt="源码版本 v2.3.1" src="https://img.shields.io/badge/source-v2.3.1-F35D2B"></a>
   <img alt="市场：A 股、美股、港股" src="https://img.shields.io/badge/markets-CN%20%7C%20US%20%7C%20HK-0b7285">
   <img alt="216 个数据端点" src="https://img.shields.io/badge/data-216%20endpoints-2f9e44">
   <img alt="AI：Claude Code、Codex、WorkBuddy 或模型 API" src="https://img.shields.io/badge/AI-Claude%20Code%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20API-black">
@@ -568,20 +568,27 @@ npm run build --prefix desktop
 .venv/bin/python -m pytest .agents/skills/data-access/scripts/tests -q
 ```
 
-最近本机验收记录（2026-12-14，v2.3.0，macOS）：
+最近本机验收记录（2026-12-18，v2.3.1，macOS）：
+
+- 后端全套 **1351 项：1343 通过、8 跳过、0 失败**；desktop **355/355**，生产构建通过；前后端类型检查通过。Python：取数层 **864**、回测 **652**、计算 **383** 全部通过，mypy 检查 110 个文件通过。
+- 实取：把系统代理指向连不上的端口再取 301682，东财备源直连重试后取回 19 条；AAPL、NVDA、00700、09988 的 PE 分位正常。
+- #64 合完我们补的那处送 GPT-6.2 Sol 独立审查一次：没有 P1；一条 P3 已改；一条 P2 没改（只设了 SOCKS 代理、又没装 SOCKS 支持时，公共东财入口直接报错、不直连重试，所有东财请求原来就这样）。三个 PR 逐个复核，#66 去掉改动后新测试会失败、加上就通过。
+- 本轮没有用真实模型跑完整深度研究，没有 Windows 实机（Windows 只靠 CI），A 股晚上 PE 缺口那段没在真实研究里跑过。
+
+上一版本机验收记录（2026-12-14，v2.3.0，macOS；历史记录，不并入本轮验收）：
 
 - 后端全套 **1314 项：1306 通过、8 跳过、0 失败**；desktop **355/355**，生产构建通过；前后端类型检查通过。Python：取数层 **699**、回测 **652**、计算 **311** 全部通过，mypy 检查 110 个文件通过。
 - 48 个新端点在收盘后逐个真实取过，没有失败，`bis_policy_rates` 因印度那条停在 10 月记为部分成功。腾讯新旧 K 线接口用 39 只沪深股票、三种复权口径逐根核对，差别只有两位小数的四舍五入。
 - GPT-6.2 Sol 把这一批几个仓库的改动一起独立审查一次：4 条 P1、8 条 P2、1 条 P3，都已改；改法复核一次，指出 3 条没堵严、另有 1 条新的 P1（批量粘贴会漏股票），也都已改。复核后的改法和之后加的几处小修自己复验，没有再送审。
 - 本轮没有测盘中行情，没有用真实模型跑完整深度研究，没有 Windows 实机。
 
-上一版本机验收记录（2026-11-28，v2.2.8，macOS；历史记录，不并入本轮验收）：
+更早的本机验收记录（2026-11-28，v2.2.8，macOS；历史记录，不并入本轮验收）：
 
 - 后端全套 **1314 项：1306 通过、8 跳过、0 失败**；desktop **351/351**，生产构建通过；前后端类型检查通过。本轮没改 Python，Python 测试由跨平台 CI 跑。
 - #62 修复经 GPT-6.1 Sol 独立审查一轮、修后复核一轮，复核报的 6 条都已修（修后没再送审）。新增回归用例覆盖：引用不存在当场拒写、成功却没带引用拒写、同名重算换掉仍被引用的旧 ID 拒写、重试前 / 最后失败 / 报告重写轮清理写坏的计算并连带清掉引用它的、清理出错写进阶段记录；故意改坏 9 处，都有测试变红。
 - 本轮没有用真实模型跑完整深度研究，未重跑外部取数端点或 Windows 实机。
 
-更早的本机验收记录（2026-11-12，v2.2.7，macOS；历史记录，不并入本轮验收）：
+历史本机验收记录（2026-11-12，v2.2.7，macOS；历史记录，不并入本轮验收）：
 
 - 后端全套 **1301 项：1293 通过、8 跳过、0 失败**；补上「停服务删临时工作区」后重跑本机 Agent 那组 74 项，69 通过、3 跳过，2 项按时间判断的用例在机器高负载时没等到假 CLI 启动，单独重跑通过；desktop **351/351**，生产构建通过；前后端类型检查通过；mypy 检查 106 个文件通过。本轮没改 Python，Python 测试由跨平台 CI 跑（6 组通过）。
 - #59 等修复经 GPT-6.1 Sol 独立审查一轮：无问题；vibe-astock 同一套修复报的 1 条 P3 两边一起修了，复核无问题。新增 7 条回归用例，修复前都失败、修复后通过；用假 CLI 一次写出 300 KB 后立刻退出复现了截断。
@@ -636,7 +643,7 @@ npm run build --prefix desktop
 
 对照基线为 [v1.2.0 发布说明](https://github.com/simonlin1212/Vibe-Research/releases/tag/v1.2.0)。完整变化见 [CHANGELOG](CHANGELOG.md)。
 
-| 方面 | v1.2.0 | v2.3.0 |
+| 方面 | v1.2.0 | v2.3.1 |
 |---|---|---|
 | AI 底座 | 内置 Codex Harness（Codex SDK 0.153.4） | 不再内置；三家订阅直接调用使用者本机的官方 CLI，模型 API 直接走 Chat Completions |
 | Codex 订阅 | 产品专用登录（`.local/codex-home`） | 使用者自己 `codex login`（ChatGPT 账号）的 Codex CLI，与 Claude Code、WorkBuddy 同级 |

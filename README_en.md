@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow"></a>
-  <a href="CHANGELOG.md"><img alt="Source v2.3.0" src="https://img.shields.io/badge/source-v2.3.0-F35D2B"></a>
+  <a href="CHANGELOG.md"><img alt="Source v2.3.1" src="https://img.shields.io/badge/source-v2.3.1-F35D2B"></a>
   <img alt="Markets: CN, US, HK" src="https://img.shields.io/badge/markets-CN%20%7C%20US%20%7C%20HK-0b7285">
   <img alt="216 data endpoints" src="https://img.shields.io/badge/data-216%20endpoints-2f9e44">
   <img alt="AI: Claude Code, Codex, WorkBuddy, or a model API" src="https://img.shields.io/badge/AI-Claude%20Code%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20API-black">
@@ -571,20 +571,27 @@ npm run build --prefix desktop
 .venv/bin/python -m pytest .agents/skills/data-access/scripts/tests -q
 ```
 
-Latest local acceptance checks (December 14, 2026, v2.3.0, on macOS):
+Latest local acceptance checks (December 18, 2026, v2.3.1, on macOS):
+
+- Full backend suite: **1,351 tests, 1,343 passed, 8 skipped, 0 failed**. Desktop **355/355**, production build passed; frontend and backend type checks passed. Python: data access **864**, backtest **652** and calculation **383** all passed; mypy passed on 110 files.
+- Live fetches: with the system proxy pointed at a port that refuses connections, 301682 still got 19 rows from the Eastmoney backup through the direct retry; the P/E percentiles for AAPL, NVDA, 00700 and 09988 came out normally.
+- Our follow-up patch to #64 received one independent GPT-6.2 Sol review: no P1; one P3 was fixed; one P2 was left as is (with only a SOCKS proxy set and no SOCKS support installed, the shared Eastmoney entry fails instead of retrying direct, which is how every Eastmoney request already behaved). We re-checked each of the three PRs; with #66's change removed, its new tests fail, and they pass with it.
+- Not covered this round: a full deep-research run with a real model, physical Windows hardware (Windows is covered by CI only), or the evening A-share P/E gap in a real research run.
+
+Previous release's local acceptance checks (December 14, 2026, v2.3.0, on macOS; historical record, excluded from this round's acceptance counts):
 
 - Full backend suite: **1,314 tests, 1,306 passed, 8 skipped, 0 failed**. Desktop **355/355**, production build passed; frontend and backend type checks passed. Python: data access **699**, backtest **652** and calculation **311** all passed; mypy passed on 110 files.
 - All 48 new endpoints were fetched live after the close with no failures; `bis_policy_rates` is recorded as partial because its India series stops in October. The old and new Tencent K-line endpoints were compared bar by bar on 39 Shanghai and Shenzhen stocks under three adjustment modes and differ only by rounding to two decimals.
 - One independent GPT-6.2 Sol review, covering this batch of changes across several repositories, found 4 P1, 8 P2 and 1 P3 issues, all fixed. One re-check of the fixes found 3 that were not fully closed and 1 new P1 (bulk paste could drop a stock); these were fixed too. Those last fixes, plus a few small ones added afterwards, were verified by us and not sent back for another review.
 - Not covered this round: live intraday quotes, a full deep-research run with a real model, or physical Windows hardware.
 
-Previous release's local acceptance checks (November 28, 2026, v2.2.8, on macOS; historical record, excluded from this round's acceptance counts):
+Earlier local acceptance checks (November 28, 2026, v2.2.8, on macOS; historical record, excluded from this round's acceptance counts):
 
 - Full backend suite: **1,314 tests, 1,306 passed, 8 skipped, 0 failed**. Desktop **351/351**, production build passed; frontend and backend type checks passed. No Python code changed in this round; the Python tests run in cross-platform CI.
 - The #62 fixes received one independent GPT-6.1 Sol review and one re-check after the fixes; all 6 findings from the re-check were fixed (not sent back for another review). New regression tests cover: unknown references rejected before anything is written, successful results without references rejected, re-running a file name that would replace an old ID still referenced elsewhere rejected, and broken calculations (plus calculations that reference them) cleared before a retry, after the last failure and in report rewrite rounds, with cleanup errors written to the stage record. 9 deliberate code breakages each turn at least one test red.
 - Not covered this round: a full deep-research run with a real model, live external data endpoints, or physical Windows hardware.
 
-Earlier local acceptance checks (November 12, 2026, v2.2.7, on macOS; historical record, excluded from this round's acceptance counts):
+Historical local acceptance checks (November 12, 2026, v2.2.7, on macOS; excluded from this round's acceptance counts):
 
 - Full backend suite: **1,301 tests, 1,293 passed, 8 skipped, 0 failed**. After adding the workspace cleanup on shutdown, the 74 local-agent tests were rerun: 69 passed, 3 skipped, and 2 timing-based tests did not see the fake CLI start while the machine was under heavy load; both passed when rerun on their own. Desktop **351/351**, production build passed; frontend and backend type checks passed; mypy passed on 106 files. No Python code changed in this round; the Python tests ran in cross-platform CI (all 6 jobs passed).
 - The #59 fixes received one independent GPT-6.1 Sol review with no findings; the one P3 raised on the same fixes in vibe-astock was fixed in both repositories and re-checked with no findings. 7 new regression tests fail before the fix and pass after it; a fake CLI that writes 300 KB and exits immediately reproduces the truncation.
@@ -640,7 +647,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 The baseline is the [v1.2.0 release](https://github.com/simonlin1212/Vibe-Research/releases/tag/v1.2.0). All changes are listed in the [CHANGELOG](CHANGELOG.md).
 
-| Area | v1.2.0 | v2.3.0 |
+| Area | v1.2.0 | v2.3.1 |
 |---|---|---|
 | AI foundation | Bundled Codex Harness (Codex SDK 0.153.4) | No longer bundled; the three subscriptions call the official CLIs on the user's machine, and model APIs go straight to Chat Completions |
 | Codex subscription | Product-specific login (`.local/codex-home`) | The user's own Codex CLI signed in with `codex login` (ChatGPT account), on equal footing with Claude Code and WorkBuddy |
