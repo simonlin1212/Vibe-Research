@@ -575,7 +575,7 @@ Latest local acceptance checks (December 18, 2026, v2.3.1, on macOS):
 
 - Full backend suite: **1,351 tests, 1,343 passed, 8 skipped, 0 failed**. Desktop **355/355**, production build passed; frontend and backend type checks passed. Python: data access **864**, backtest **652** and calculation **383** all passed; mypy passed on 110 files.
 - Live fetches: with the system proxy pointed at a port that refuses connections, 301682 still got 19 rows from the Eastmoney backup through the direct retry; the P/E percentiles for AAPL, NVDA, 00700 and 09988 came out normally.
-- Our follow-up patch to #64 received one independent GPT-6.2 Sol review: no P1; one P3 was fixed; one P2 was left as is (with only a SOCKS proxy set and no SOCKS support installed, the shared Eastmoney entry fails instead of retrying direct, which is how every Eastmoney request already behaved). We re-checked each of the three PRs; with #66's change removed, its new tests fail, and they pass with it.
+- Our follow-up patch to #64 received one independent GPT-6.2 Sol review: no P1; one P3 was fixed; one P2 was left as is (with only a SOCKS proxy set and no SOCKS support installed, the shared Eastmoney entry fails instead of retrying direct, which is how every Eastmoney request through the shared `em_get` already behaved). We re-checked each of the three PRs; with #66's change removed, its new tests fail, and they pass with it.
 - Not covered this round: a full deep-research run with a real model, physical Windows hardware (Windows is covered by CI only), or the evening A-share P/E gap in a real research run.
 
 Previous release's local acceptance checks (December 14, 2026, v2.3.0, on macOS; historical record, excluded from this round's acceptance counts):
