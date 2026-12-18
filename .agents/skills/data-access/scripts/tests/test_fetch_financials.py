@@ -71,7 +71,7 @@ def eastmoney_response(rows):
 def run_financials(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(common, "EM_LOCK_PATH", str(tmp_path / "eastmoney.lock"))
 
-    def run(primary, lrb=None, eastmoney=None, *, symbol="300476", periods=8):
+    def run(primary, lrb=None, eastmoney=None, *, symbol="300476", periods=8, eastmoney_status=200):
         calls = []
 
         def get_abstract(*, symbol):
@@ -102,7 +102,7 @@ def run_financials(monkeypatch, capsys, tmp_path):
         def em_get(url, *, params=None, headers=None, timeout=15):
             # 东财走 common.em_get;这里换成同一个假网络,代理回退另有专门用例。
             request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params or {})}", headers=headers or {})
-            return SimpleNamespace(status_code=200, content=urlopen(request, timeout=timeout).read())
+            return SimpleNamespace(status_code=eastmoney_status, content=urlopen(request, timeout=timeout).read())
 
         monkeypatch.setattr(akshare, "stock_financial_abstract", get_abstract)
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -640,6 +640,26 @@ def test_eastmoney_backup_retries_direct_when_proxy_fails(monkeypatch, tmp_path)
     assert calls == [(True, url, fetch_financials.EM_REPORT), (False, url, fetch_financials.EM_REPORT)]
     assert res["used_sources"] == ["eastmoney"]
     assert {(e["field"], e["period"]) for e in res["evidence"]} == {(f, p) for f in (DEDUCTED, EPS) for p in PERIODS}
+
+
+def test_eastmoney_backup_http_error_is_recorded_and_keeps_sina(run_financials):
+    # 东财返回 403 但正文是合法 JSON:不能当成数据用,要在 errors 里记下来源、端点和状态码,新浪的证据保留。
+    latest = PERIODS[0]
+    primary = abstract()
+    primary.loc[0, latest.replace("-", "")] = None  # 最新一期营收缺,逼出备源
+    code, result, calls = run_financials(primary, None, eastmoney_response(eastmoney_rows()),
+                                         eastmoney_status=403)
+    assert [source for source, _ in calls] == ["sina_abstract", "sina_report", "eastmoney"]
+    assert (code, result["status"]) == (2, "partial")
+    em_errors = [e for e in result["errors"] if e["source"] == "eastmoney"]
+    assert len(em_errors) == 1
+    assert em_errors[0]["endpoint"] == fetch_financials.EM_REPORT
+    assert "HTTP 403" in em_errors[0]["error"]
+    assert "eastmoney" not in result["used_sources"]
+    assert all(e["source"] != "eastmoney" for e in result["evidence"])
+    assert {(e["field"], e["period"]) for e in result["evidence"] if e["period"] == latest} == {
+        (PARENT, latest), (DEDUCTED, latest), (EPS, latest)
+    }
 
 
 def test_eastmoney_backup_rejects_http_error(monkeypatch, tmp_path):
