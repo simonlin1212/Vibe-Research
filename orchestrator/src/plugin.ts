@@ -63,7 +63,9 @@ export type ArchiveBlock =
   /** 某阶段的 summary,可附带该阶段产物里的若干字段 */
   | { readonly kind: "stageSummary"; readonly stage: string; readonly extras?: readonly { readonly label: string; readonly field: string; readonly fallback?: string }[] }
   /** 关键数据表:这些阶段顶层引用的证据(受 archive.maxFacts 限制;省略 stages = 全部阶段) */
-  | { readonly kind: "evidenceTable"; readonly stages?: readonly string[] }
+  | { readonly kind: "evidenceTable"; readonly stages?: readonly string[];
+      /** 仅适用于指定脚本、字段和单位的公开数值，不适用于字符串或备注。 */
+      readonly publicNumbers?: readonly { readonly script: string; readonly fields: readonly string[]; readonly units: readonly string[] }[] }
   /** 一行一个阶段的 summary */
   | { readonly kind: "stageSummaries"; readonly stages: readonly string[]; readonly caption?: string }
   /** 标准产出列 → calc id */
@@ -647,7 +649,11 @@ const ARCHIVE_BLOCK = {
       extras: { type: "array", items: { type: "object", additionalProperties: false, required: ["label", "field"],
         properties: { label: NONBLANK, field: NONBLANK, fallback: { type: "string" } } } },
     }, ["stage"]),
-    blockVariant("evidenceTable", { stages: strArray({ minItems: 1 }) }),
+    blockVariant("evidenceTable", {
+      stages: strArray({ minItems: 1 }),
+      publicNumbers: { type: "array", items: { type: "object", additionalProperties: false, required: ["script", "fields", "units"],
+        properties: { script: NONBLANK, fields: strArray({ minItems: 1 }), units: strArray({ minItems: 1 }) } } },
+    }),
     blockVariant("stageSummaries", { stages: strArray({ minItems: 1 }), caption: { type: "string" } }, ["stages"]),
     blockVariant("standardColumnsTable"),
     blockVariant("conclusions", { stage: NONBLANK }, ["stage"]),
