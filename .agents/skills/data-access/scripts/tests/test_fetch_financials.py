@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import akshare
 import pandas as pd
@@ -98,8 +99,14 @@ def run_financials(monkeypatch, capsys, tmp_path):
                 raise urllib.error.URLError("测试源不可用")
             return io.BytesIO(content)
 
+        def em_get(url, *, params=None, headers=None, timeout=15):
+            # 东财走 common.em_get;这里换成同一个假网络,代理回退另有专门用例。
+            request = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params or {})}", headers=headers or {})
+            return SimpleNamespace(status_code=200, content=urlopen(request, timeout=timeout).read())
+
         monkeypatch.setattr(akshare, "stock_financial_abstract", get_abstract)
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(fetch_financials, "em_get", em_get)
         monkeypatch.setattr(sys, "argv", [
             "fetch_financials.py", "--symbol", symbol, "--periods", str(periods),
             "--required-periods", "8", "--out-dir", str(tmp_path),
@@ -607,3 +614,38 @@ def test_fix02_b_lrb_already_requested_is_not_repeated_after_eastmoney(run_finan
         (REVENUE, latest), (PARENT, latest)
     }
     assert evidence_by_cell(result)[DEDUCTED, latest]["source"] == "eastmoney"
+
+
+def test_eastmoney_backup_retries_direct_when_proxy_fails(monkeypatch, tmp_path):
+    import requests
+
+    monkeypatch.setattr(common, "EM_LOCK_PATH", str(tmp_path / "eastmoney.lock"))
+    monkeypatch.setattr(common, "EM_MIN_INTERVAL", 0)
+    calls = []
+
+    class Session:
+        def __init__(self, trust_env):
+            self.trust_env = trust_env
+
+        def get(self, url, *, params, headers, timeout):
+            calls.append((self.trust_env, url, params["type"]))
+            if self.trust_env:
+                raise requests.exceptions.ProxyError("代理连不上东财")
+            return SimpleNamespace(status_code=200, content=eastmoney_response(eastmoney_rows()))
+
+    monkeypatch.setattr(common, "_em_session", Session)
+    res = common.result_skeleton(fetch_financials.SCRIPT, "300476", "SZ")
+    fetch_financials.src_eastmoney("300476", "SZ", str(tmp_path), 8, 15, res)
+    url = "https://datacenter.eastmoney.com/securities/api/data/get"
+    assert calls == [(True, url, fetch_financials.EM_REPORT), (False, url, fetch_financials.EM_REPORT)]
+    assert res["used_sources"] == ["eastmoney"]
+    assert {(e["field"], e["period"]) for e in res["evidence"]} == {(f, p) for f in (DEDUCTED, EPS) for p in PERIODS}
+
+
+def test_eastmoney_backup_rejects_http_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetch_financials, "em_get",
+                        lambda *args, **kwargs: SimpleNamespace(status_code=403, content=b"forbidden"))
+    res = common.result_skeleton(fetch_financials.SCRIPT, "300476", "SZ")
+    with pytest.raises(ValueError, match="HTTP 403"):
+        fetch_financials.src_eastmoney("300476", "SZ", str(tmp_path), 8, 15, res)
+    assert res["evidence"] == []

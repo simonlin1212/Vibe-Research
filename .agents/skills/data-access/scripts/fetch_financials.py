@@ -21,7 +21,7 @@ from datetime import datetime
 from math import isfinite
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import (UA, _em_serial, base_parser, evidence, finish, lib_versions, parse_symbol_or_exit, record_error,
+from common import (UA, base_parser, em_get, evidence, finish, lib_versions, parse_symbol_or_exit, record_error,
                     result_skeleton, save_raw, tencent_code, to_float)
 
 SCRIPT = "fetch_financials"
@@ -140,14 +140,12 @@ def src_eastmoney(digits: str, market: str, out_dir: str | None, periods: int, t
     params = {"type": EM_REPORT, "sty": "APP_F10_MAINFINADATA", "quoteColumns": "",
               "filter": f'(SECUCODE="{secucode}")', "p": 1, "ps": periods, "sr": -1, "st": "REPORT_DATE",
               "source": "HSF10", "client": "PC"}
-    url = "https://datacenter.eastmoney.com/securities/api/data/get?" + urllib.parse.urlencode(params)
-    request = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://emweb.eastmoney.com/"})
-
-    def read_response() -> bytes:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
-
-    content = _em_serial(read_response)
+    # 走共享的东财入口:跨进程串行,代理连不上时直连重试一次(common.em_get)。
+    response = em_get("https://datacenter.eastmoney.com/securities/api/data/get", params=params,
+                      headers={"User-Agent": UA, "Referer": "https://emweb.eastmoney.com/"}, timeout=timeout)
+    if response.status_code != 200:
+        raise ValueError(f"东财按报告期接口 HTTP {response.status_code}")
+    content = response.content
     raw = save_raw(out_dir, "eastmoney", EM_REPORT, content, "json")
     payload = json.loads(content)
     if not isinstance(payload, dict) or payload.get("success") is not True or payload.get("code") != 0:

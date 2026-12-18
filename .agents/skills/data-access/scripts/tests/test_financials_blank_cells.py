@@ -31,6 +31,7 @@ def test_blank_deducted_profit_is_reported_missing(monkeypatch, tmp_path):
         raise OSError("离线测试不联网")
 
     monkeypatch.setattr(fetch_financials.urllib.request, "urlopen", no_backup)
+    monkeypatch.setattr(fetch_financials, "em_get", no_backup)
     monkeypatch.setattr(sys, "argv", ["fetch_financials.py", "--symbol", "301682", "--out-dir", str(tmp_path),
                                       "--periods", "2", "--required-periods", "2"])
     with pytest.raises(SystemExit) as done:
