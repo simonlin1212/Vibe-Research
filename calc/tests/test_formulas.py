@@ -130,3 +130,26 @@ def test_percentile_rank_non_iterable_history_is_error_not_exception():
         out = formulas.percentile_rank(bad, 1)
         assert_contract(out)
         assert out["status"] == "error"
+
+
+@pytest.mark.parametrize("count,status", [(19, "not_meaningful"), (20, "ok")])
+def test_percentile_rank_minimum_valid_sample_boundary(count, status):
+    out = formulas.percentile_rank([10] * count, 10)
+    assert_contract(out)
+    assert out["status"] == status and out["details"]["n"] == count
+    assert out["value"] == (100.0 if count == 20 else None)
+
+
+def test_percentile_rank_counts_all_ties_including_the_current_observation():
+    out = formulas.percentile_rank([5] * 9 + [10] * 6 + [20] * 4 + [10], 10)
+    assert_contract(out)
+    assert out["status"] == "ok" and out["value"] == 80.0  # 16 / 20; includes the last 10
+    assert out["details"]["n"] == 20 and out["details"]["skipped"] == 0
+
+
+@pytest.mark.parametrize("latest", [0, -2])
+def test_percentile_rank_does_not_fall_back_from_a_nonpositive_latest(latest):
+    out = formulas.percentile_rank(list(range(1, 21)) + [latest], latest)
+    assert_contract(out)
+    assert out["status"] == "not_meaningful" and out["value"] is None
+    assert out["details"] == {"n": 20, "skipped": 1}

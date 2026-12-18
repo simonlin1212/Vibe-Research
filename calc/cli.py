@@ -7,7 +7,7 @@
   python3 calc/cli.py list
 示例:
   python3 calc/cli.py pe_deducted_annualized --args '{"total_market_cap": 1000, "cap_unit": "亿元", "latest_quarter_deducted_profit": 1e9, "profit_unit": "元"}' --evidence ev-aaa ev-bbb
-  python3 calc/cli.py percentile_rank --args '{"history": {"history_csv": {"raw_ref": "raw/xxx.csv", "column": "peTTM", "where": {"tradestatus": "1"}, "date_column": "date"}}, "current": 73.8}' --run-dir .local/runs/x --evidence ev-hist
+  python3 calc/cli.py percentile_rank --args '{"history": {"history_csv": {"raw_ref": "raw/xxx.csv", "column": "peTTM", "where": {"tradestatus": "1"}, "date_column": "date", "include_latest": true}}, "current": 73.8}' --run-dir .local/runs/x --evidence ev-aaaaaa ev-bbbbbb
   python3 calc/cli.py technical_indicators --args '{"klines": {"history_json": {"raw_ref": "raw/tencent_fqkline.json", "rows_path": "data.sz300308.qfqday", "columns": {"date": 0, "open": 1, "close": 2, "high": 3, "low": 4}}}}' --run-dir .local/runs/x --evidence ev-kline
   python3 calc/cli.py chip_distribution --args '{"klines": {"history_json": {"raw_ref": "raw/extracted_baostock_....json", "rows_path": "rows", "columns": {"date": "date", "high": "high", "low": "low", "close": "close", "turn": "turn"}, "where": {"tradestatus": "1"}}}}' --run-dir .local/runs/x --evidence ev-bs
 
@@ -30,7 +30,9 @@ import csv
 from datetime import date
 import hashlib
 import inspect
+from io import StringIO
 import json
+import math
 import os
 import re
 import sys
@@ -107,18 +109,36 @@ def _load_history_csv(spec: dict, run_dir: str | None) -> tuple[list, dict]:
         raise ValueError("history_csv 需要 --run-dir")
     if not isinstance(spec, dict):
         raise ValueError("history_csv 必须是对象 {raw_ref, column, where}")
+    include_latest = "include_latest" in spec
+    if include_latest and spec["include_latest"] is not True:
+        raise ValueError("history_csv.include_latest 仅接受布尔 true")
+    if include_latest and "date_column" not in spec:
+        raise ValueError("history_csv.include_latest 需要 date_column")
     rel = str(spec.get("raw_ref") or "")
     col = spec.get("column")
+    if include_latest and (not isinstance(col, str) or not col):
+        raise ValueError("history_csv.column 必须是非空字符串")
+    if include_latest and "where" in spec and not isinstance(spec["where"], dict):
+        raise ValueError("history_csv.where 必须是对象")
     where = spec.get("where") or {}
     if not rel or not col:
         raise ValueError("history_csv 需要 raw_ref 与 column")
     target = _raw_target(rel, run_dir, "history_csv")
     data = target.read_bytes()
     sha = hashlib.sha256(data).hexdigest()
-    rows = list(csv.DictReader(data.decode("utf-8").splitlines()))
+    text = data.decode("utf-8")
+    try:
+        rows = list(csv.DictReader(StringIO(text, newline="") if include_latest else text.splitlines()))
+    except csv.Error as e:
+        if include_latest:
+            raise ValueError(f"history_csv.include_latest CSV 解析失败:{e}") from e
+        raise
     if not rows or col not in rows[0]:
         raise ValueError(f"CSV 无列 {col!r}")
-    selected = [r for r in rows if all(str(r.get(k)) == str(v) for k, v in where.items())]
+    if include_latest and any(k not in rows[0] for k in where):
+        raise ValueError("history_csv.where 过滤列缺失")
+    selected = [r for r in rows if all((not include_latest or r.get(k) is not None) and
+                                     str(r.get(k)) == str(v) for k, v in where.items())]
     vals = [r[col] for r in selected]
     record = {"raw_ref": rel, "sha256": sha, "column": col, "where": where, "rows_total": len(rows), "rows_used": len(vals)}
     if "date_column" in spec:
@@ -131,6 +151,14 @@ def _load_history_csv(spec: dict, run_dir: str | None) -> tuple[list, dict]:
         if dates != sorted(set(dates)):
             raise ValueError("history_csv 日期必须严格递增且不重复")
         record.update(date_column=date_col, period=f"{dates[0]}..{dates[-1]}")
+        if include_latest:
+            try:
+                numbers = [float(v) for v in vals]
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ValueError("history_csv.include_latest 所选列每行必须为有限数") from e
+            if not all(math.isfinite(v) for v in numbers):
+                raise ValueError("history_csv.include_latest 所选列每行必须为有限数")
+            record.update(include_latest=True, latest={"date": dates[-1], "value": numbers[-1]})
     return vals, record
 
 
@@ -249,6 +277,8 @@ def resolve_inputs(args: dict, run_dir: str | None) -> tuple[dict, dict, dict]:
                                         "sha256": rec["sha256"], "rows_used": rec["rows_used"]}}
             if "date_column" in rec:
                 ident[k]["history_csv"].update(date_column=rec["date_column"], period=rec["period"])
+            if "include_latest" in rec:
+                ident[k]["history_csv"].update(include_latest=True, latest=rec["latest"])
         elif isinstance(v, dict) and "history_json" in v:
             rows, rec = _load_history_json(v["history_json"], run_dir)
             call_args[k] = rows

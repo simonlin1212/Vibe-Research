@@ -309,3 +309,34 @@ test("港股代码不是数字主张:HK:00700 / 港股 0700 / (00700) / 00700.HK
   assert.deepEqual(nums("同业(00700、腾讯音乐)"), [], "括号里代码后接分隔符");
   assert.deepEqual(nums("HK:00700 Tencent"), [], "代码后接公司英文名不当单位");
 });
+
+
+test("B01-R2 T03/T19:美股与港股序列末值联合绑定；旧报告披露不被新验收改写", () => {
+  for (const region of ["US", "HK"]) {
+    const extra = { market: region, symbol: region === "HK" ? "00700" : "AAPL", source: "baidu_gushitong", raw_ref: "raw/pe.csv" };
+    const history = ev("ev-pep001", "pe_ttm_points", 25, "条", "2025-01-01..2025-01-25", { ...extra, currency: "n/a" });
+    const current = ev("ev-pel001", "pe_ttm_latest", 25, "倍", "2025-01-25", extra);
+    const spec = { raw_ref: "raw/pe.csv", column: "pe_ttm", where: {}, date_column: "date", include_latest: true };
+    const record = { ...calc("calc-cccccccccccccccc", "percentile_rank", { current: 25, history: { history_csv: spec } }, [history.id, current.id]),
+      inputs_resolved: { history: { ...spec, rows_used: 25, period: history.period, latest: { date: "2025-01-25", value: 25 } } } };
+    const price = ev("ev-price1", "price", 50, "美元", "2025-01-25", extra);
+    const eps = ev("ev-eps001", "eps_consensus_mean", 2, "美元", "FY2026", extra);
+    const forward = calc("calc-dddddddddddddddd", "forward_pe", { price: 50, eps_forecast: 2, price_unit: "美元", eps_unit: "美元" }, [price.id, eps.id]);
+    const evidence = [history, current, price, eps];
+    const out = so("valuation", [record.calculation_id, forward.calculation_id]);
+    const fetch = { yahoo_consensus: { extra: { current_fy: "FY2026" } } };
+    assert.deepEqual(validateCalcSlots("valuation", view(evidence, [record, forward], fetch, region), out).errors, []);
+    const mismatch = { ...current, source: "tencent" };
+    assert.match(validateCalcSlots("valuation", view([history, mismatch, price, eps], [record, forward], fetch, region), out).errors.join("\n"), /末值/);
+    const legacy = structuredClone(record);
+    delete (legacy.inputs.history as { history_csv: Record<string, unknown> }).history_csv.include_latest;
+    delete (legacy.inputs_resolved.history as Record<string, unknown>).include_latest;
+    delete (legacy.inputs_resolved.history as Record<string, unknown>).latest;
+    const bytes = JSON.stringify(legacy);
+    const before = reportPreludeLines(evidence as never, [legacy] as never);
+    assert.match(before.join("\n"), /历史序列来源 baidu_gushitong/);
+    assert.equal(validateCalcSlots("valuation", view(evidence, [legacy], fetch, region), so("valuation", [legacy.calculation_id])).ok, false);
+    assert.equal(JSON.stringify(legacy), bytes);
+    assert.deepEqual(reportPreludeLines(evidence as never, [legacy] as never), before);
+  }
+});

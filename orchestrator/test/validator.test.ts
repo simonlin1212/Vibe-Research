@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { packCriticalScripts, makeConfig } from "../src/config.ts";
-import { allCriticalFetchFailed, checkAgentTrace, deriveQuoteDecision, deriveStageStatus, loadRun, validateFetchIntegrity, validateStage, isUpstreamContractError } from "../src/validator.ts";
+import { allCriticalFetchFailed, checkAgentTrace, deriveQuoteDecision, deriveStageStatus, loadRun, validateFetchIntegrity, validateStage, validateCalcSlots, verifyCalcs, isUpstreamContractError, type StageOutput } from "../src/validator.ts";
 import { detectSourceConflicts, mergeEvidence, rawHashes } from "../src/merge.ts";
 import { sha256File, writeJson } from "../src/fsutil.ts";
 import { validateCalcRecord, validateEvidenceItem, validateFetchEnvelope, validateStageOutput } from "../src/schemas.ts";
 import { loadLedgerFromDisk, saveLedger } from "../src/fetchrun.ts";
 import { loadProductConfig } from "../src/productConfig.ts";
+import { registerPlugin, resetPlugin } from "../src/plugin.ts";
+import { FINANCE_PLUGIN } from "../src/finance/plugin.ts";
 
 
 import "../src/finance/register.ts";   // 测试文件也是入口:插件要先注册
@@ -133,8 +135,8 @@ test("序列语义绑定:真实 calc 错列、过滤、文件、期间和内联�
     const csv = "date,peTTM,close,tradestatus\n" + Array.from({ length: 25 }, (_, i) => `2025-01-${String(i + 1).padStart(2, "0")},${i + 1},${100 + i},1`).join("\n");
     for (const f of ["pe.csv", "other.csv"]) fs.writeFileSync(path.join(d, "raw", f), csv);
     const historyEvidence = ev("ev-abcd01", "pe_ttm_traded_history_points", 25, { raw_ref: "raw/pe.csv", period: "2025-01-01..2025-01-25" });
-    putFetch(d, "fetch_pe_history", "ok", [historyEvidence, ev("ev-abcd02", "pe_ttm", 20)]);
-    const good = { raw_ref: "raw/pe.csv", column: "peTTM", where: { tradestatus: "1" }, date_column: "date" };
+    putFetch(d, "fetch_pe_history", "ok", [historyEvidence, ev("ev-abcd02", "pe_ttm_latest", 25, { source: "tencent", raw_ref: "raw/pe.csv", period: "2025-01-25" })]);
+    const good = { raw_ref: "raw/pe.csv", column: "peTTM", where: { tradestatus: "1" }, date_column: "date", include_latest: true };
     for (const [history, period, ok] of [
       [{ history_csv: good }, historyEvidence.period, true],
       [{ history_csv: { ...good, column: "close" } }, historyEvidence.period, false],
@@ -143,9 +145,9 @@ test("序列语义绑定:真实 calc 错列、过滤、文件、期间和内联�
       [{ history_csv: good }, "2024-01-01..2025-01-25", false],
       [Array.from({ length: 25 }, (_, i) => i + 1), historyEvidence.period, false],
     ] as const) {
-      putFetch(d, "fetch_pe_history", "ok", [{ ...historyEvidence, period }, ev("ev-abcd02", "pe_ttm", 20)]);
+      putFetch(d, "fetch_pe_history", "ok", [{ ...historyEvidence, period }, ev("ev-abcd02", "pe_ttm_latest", 25, { source: "tencent", raw_ref: "raw/pe.csv", period: "2025-01-25" })]);
       const python = loadProductConfig(REPO, { env: process.env }).python ?? process.env.VRA_PYTHON ?? "python3";
-      const proc = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify({ history, current: 20 }), "--run-dir", d, "--evidence", "ev-abcd01", "ev-abcd02"], { encoding: "utf8" });
+      const proc = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify({ history, current: 25 }), "--run-dir", d, "--evidence", "ev-abcd01", "ev-abcd02"], { encoding: "utf8" });
       assert.equal(proc.status, 0, proc.stdout + proc.stderr);
       const record = JSON.parse(proc.stdout);
       writeJson(path.join(d, "calcs", "percentile.json"), record);
@@ -622,3 +624,622 @@ test("🔴 calc 文件不是计算记录时:报清楚的错,而不是崩在 vali
   assert.match(joined, /00_list\.json/, "错误里必须点名是哪个文件");
   assert.match(joined, /calculation 契约/, "要说清是不符计算记录契约,而不是别的什么毛病");
 });
+
+
+/** 合成完整取数/计算/阶段夹具：不依赖任何本机私有运行原件。 */
+function boundSeriesFixture() {
+  const d = tmpRun();
+  const csv = "date,peTTM,tradestatus\n" + Array.from({ length: 25 }, (_, i) => `2025-01-${String(i + 1).padStart(2, "0")},${i + 1},1`).join("\n") + "\n2025-01-26,999,0\n";
+  fs.writeFileSync(path.join(d, "raw", "pe.csv"), csv);
+  const history = ev("ev-bac001", "pe_ttm_traded_history_points", 25, { source: "baostock", raw_ref: "raw/pe.csv", period: "2025-01-01..2025-01-25", unit: "条", currency: "n/a" });
+  const current = ev("ev-bac002", "pe_ttm_latest", 25, { source: "baostock", raw_ref: "raw/pe.csv", period: "2025-01-25", unit: "倍", as_of: "2025-02-01" });
+  const spec = { raw_ref: "raw/pe.csv", column: "peTTM", where: { tradestatus: "1" }, date_column: "date", include_latest: true };
+  const record = { ...calc("percentile_rank", [{ ref_type: "evidence", ref_id: history.id }, { ref_type: "evidence", ref_id: current.id }]),
+    inputs: { history: { history_csv: spec }, current: 25 },
+    inputs_resolved: { history: { ...spec, kind: "csv", sha256: sha256File(path.join(d, "raw", "pe.csv")), rows_total: 26, rows_used: 25, period: history.period, latest: { date: "2025-01-25", value: 25 } } } };
+  const output: StageOutput = { stage: "valuation", status: "incomplete", summary: "合成资料", evidence_ids: [history.id, current.id], calculation_ids: [record.calculation_id],
+    gaps: ["pe_deducted_annualized", "forward_pe", "pe_ttm_from_parts", "peg", "pe_digestion_scenarios", "forward_vs_ttm_judgement"].map(o => gap(o)),
+    standard_columns: { pe_deducted_x4: "未获取:合成缺口", forward_pe: "未获取:合成缺口", pe_ttm_percentile: record.calculation_id, peg: "未获取:合成缺口", forward_cagr: "未获取:合成缺口", ttm_yoy: "未获取:合成缺口", qoq: "未获取:合成缺口" } };
+  const write = (rec: unknown = record, evidence: unknown[] = [history, current], stage = output) => {
+    putFetch(d, "fetch_pe_history", "ok", evidence);
+    const ledger = loadLedgerFromDisk(d);
+    ledger.fetch_pe_history.raw_files = { "fake.json": sha256File(path.join(d, "raw", "fake.json")), "pe.csv": sha256File(path.join(d, "raw", "pe.csv")) };
+    saveLedger(d, ledger);
+    writeJson(path.join(d, "calcs", "bound.json"), rec);
+    writeJson(path.join(d, "stages", "valuation.json"), stage);
+    return loadRun(d, undefined, { plan: { valuation: { required: ["fetch_pe_history"], optional: [] } }, critical: [], endpoints: {} });
+  };
+  return { d, history, current, record, output, write };
+}
+
+test("B01-R2 T02/T04:同源末值完整阶段正控；同数跨源/文件/证券/市场/日期以及缺身份均拒收", () => {
+  const f = boundSeriesFixture();
+  try {
+    assert.deepEqual(validateStage("valuation", f.write()).errors, []);
+    const changes = [{ source: "tencent" }, { raw_ref: "raw/fake.json" }, { symbol: "688041" }, { market: "SH" }, { period: "2025-01-24" },
+      { source: "" }, { raw_ref: "" }, { symbol: "" }, { market: "" }];
+    for (const change of changes) {
+      const errors = validateCalcSlots("valuation", f.write(f.record, [f.history, { ...f.current, ...change }]), f.output).errors;
+      assert.match(errors.join("\n"), /末值/, JSON.stringify(change));
+    }
+    const close = structuredClone(f.record); close.inputs.current += 1e-9;
+    assert.deepEqual(validateCalcSlots("valuation", f.write(close), f.output).errors, [], "沿用 1e-9 相对容差，不误作逐字相等");
+  } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+});
+
+test("B01-R2 T05:拒绝拼接和多份角色引用，同 ID 重复引用与无关字段不造成歧义", () => {
+  const f = boundSeriesFixture();
+  try {
+    const duplicateRef = structuredClone(f.record); duplicateRef.inputs_refs.push(...duplicateRef.inputs_refs);
+    assert.deepEqual(validateCalcSlots("valuation", f.write(duplicateRef), f.output).errors, []);
+    const extra = ev("ev-bac003", "price", 1);
+    const unrelated = structuredClone(f.record); unrelated.inputs_refs.push({ ref_type: "evidence", ref_id: extra.id });
+    assert.deepEqual(validateCalcSlots("valuation", f.write(unrelated, [f.history, f.current, extra]), f.output).errors, []);
+    for (const other of [{ ...f.current, id: "ev-bac004" }, { ...f.history, id: "ev-bac005" }]) {
+      const ambiguous = structuredClone(f.record); ambiguous.inputs_refs.push({ ref_type: "evidence", ref_id: other.id });
+      assert.match(validateCalcSlots("valuation", f.write(ambiguous, [f.history, f.current, other]), f.output).errors.join("\n"), /末值.*唯一/);
+    }
+    const sameSourceWrongValue = { ...f.current, value: 24 };
+    const rightValueWrongSource = { ...f.current, id: "ev-bac006", source: "tencent" };
+    const spliced = structuredClone(f.record); spliced.inputs_refs.push({ ref_type: "evidence", ref_id: rightValueWrongSource.id });
+    assert.match(validateCalcSlots("valuation", f.write(spliced, [f.history, sameSourceWrongValue, rightValueWrongSource]), f.output).errors.join("\n"), /末值.*唯一/);
+    assert.match(validateCalcSlots("valuation", f.write(f.record, [f.history, sameSourceWrongValue]), f.output).errors.join("\n"), /末值/);
+    // 存在于整轮 evidence、但未列入本计算 inputs_refs 的好值，不能补足本计算的缺引用。
+    const missing = structuredClone(f.record); missing.inputs_refs = missing.inputs_refs.slice(0, 1);
+    assert.match(validateCalcSlots("valuation", f.write(missing), f.output).errors.join("\n"), /末值.*唯一/);
+  } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+});
+
+test("B01-R2 T05/T07:非法 latest 声明不得降级成旧序列绑定，缺 flag/末值和非有限输入拒收", () => {
+  const f = boundSeriesFixture();
+  try {
+    const rule = { arg: "history", field: "pe_ttm_traded_history_points", column: "peTTM", where: { tradestatus: "1" }, dateColumn: "date" };
+    for (const latest of [null, false, 1, "current", [], {}, { arg: "", field: "pe_ttm_latest" }, { arg: "current", field: " " }, { arg: 1, field: "pe_ttm_latest" }]) {
+      resetPlugin(); registerPlugin({ ...FINANCE_PLUGIN, semanticSlots: { ...FINANCE_PLUGIN.semanticSlots, valuation: [{ fn: "percentile_rank", bindSeries: [{ ...rule, latest }] }] } });
+      const legacy = structuredClone(f.record); delete (legacy.inputs.history.history_csv as Record<string, unknown>).include_latest;
+      assert.match(validateCalcSlots("valuation", f.write(legacy), f.output).errors.join("\n"), /latest 声明无效/, JSON.stringify(latest));
+    }
+    // 没有 latest 声明的通用序列规则继续接受原 history_csv 合同。
+    resetPlugin(); registerPlugin({ ...FINANCE_PLUGIN, semanticSlots: { ...FINANCE_PLUGIN.semanticSlots, valuation: [{ fn: "percentile_rank", bindSeries: [rule] }] } });
+    const generic = structuredClone(f.record);
+    delete (generic.inputs.history.history_csv as Record<string, unknown>).include_latest;
+    delete (generic.inputs_resolved.history as Record<string, unknown>).include_latest;
+    delete (generic.inputs_resolved.history as Record<string, unknown>).latest;
+    assert.deepEqual(validateCalcSlots("valuation", f.write(generic), f.output).errors, []);
+    resetPlugin(); registerPlugin(FINANCE_PLUGIN);
+    for (const mutate of [
+      (r: typeof f.record) => { delete (r.inputs.history.history_csv as Record<string, unknown>).include_latest; },
+      (r: typeof f.record) => { delete (r.inputs_resolved.history as Record<string, unknown>).include_latest; },
+      (r: typeof f.record) => { delete (r.inputs_resolved.history as Record<string, unknown>).latest; },
+      (r: typeof f.record) => { r.inputs_resolved.history.latest.date = "2025-02-30"; },
+      (r: typeof f.record) => { r.inputs_resolved.history.latest.date = "2025-01-24"; },
+      (r: typeof f.record) => { r.inputs_resolved.history.latest.value = 24; },
+    ]) {
+      const bad = structuredClone(f.record); mutate(bad);
+      assert.ok(validateCalcSlots("valuation", f.write(bad), f.output).errors.length > 0);
+    }
+    // 直接声明校验也拒绝非有限 number，不依赖 JSON 序列化把它变为 null。
+    for (const value of [NaN, Infinity, -Infinity, "25", null, true]) {
+      const run = f.write(); const rec = run.calcById.get(f.record.calculation_id)!;
+      (rec.inputs as Record<string, unknown>).current = value;
+      assert.match(validateCalcSlots("valuation", run, f.output).errors.join("\n"), /末值/);
+    }
+  } finally { resetPlugin(); registerPlugin(FINANCE_PLUGIN); fs.rmSync(f.d, { recursive: true, force: true }); }
+});
+
+test("B01-R2 T02/T06/T19:真实 CSV 末行回放；同步伪造 current/latest 仍被复算拒绝，缺同源值只能留缺", () => {
+  const f = boundSeriesFixture();
+  try {
+    const python = loadProductConfig(REPO, { env: process.env }).python ?? process.env.VRA_PYTHON ?? "python3";
+    const cfg = makeConfig({ symbol: "300308", market: "SZ", repoRoot: REPO, runId: "bound-series", python, runDir: f.d });
+    const calculate = (current: number) => {
+      const result = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify({ ...f.record.inputs, current }), "--run-dir", f.d, "--evidence", f.history.id, f.current.id], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const good = calculate(25);
+    const goodStage = { ...f.output, calculation_ids: [good.calculation_id], standard_columns: { ...(f.output.standard_columns as object), pe_ttm_percentile: good.calculation_id } };
+    let run = f.write(good, [f.history, f.current], goodStage);
+    assert.deepEqual(validateStage("valuation", run).errors, []);
+    assert.deepEqual(verifyCalcs(cfg, run).errors, []);
+    assert.deepEqual(good.inputs_resolved.history.latest, { date: "2025-01-25", value: 25 }, "末尾停牌行不参与 selected 末值");
+    const rawBefore = sha256File(path.join(f.d, "raw", "pe.csv"));
+    // 用合法 current=24 的新 ID/输出，但谎称 CSV 末值也是 24；避免仅凭旧 ID 不匹配命中。
+    const forged = calculate(24); forged.inputs_resolved.history.latest.value = 24;
+    const forgedStage = { ...goodStage, calculation_ids: [forged.calculation_id], standard_columns: { ...(goodStage.standard_columns as object), pe_ttm_percentile: forged.calculation_id } };
+    run = f.write(forged, [f.history, { ...f.current, value: 24 }], forgedStage);
+    assert.deepEqual(validateStage("valuation", run).errors, [], "声明配对不等于文件原值证明");
+    const replay = verifyCalcs(cfg, run);
+    assert.equal(replay.ok, false); assert.match(replay.errors.join("\n"), /inputs_resolved/);
+    assert.ok(!replay.errors.some(e => e.includes("calculation_id 不一致")), replay.errors.join("\n"));
+    assert.equal(sha256File(path.join(f.d, "raw", "pe.csv")), rawBefore);
+    fs.rmSync(path.join(f.d, "calcs", "bound.json"));
+    const missingStage = { ...f.output, calculation_ids: [], gaps: [...f.output.gaps, gap("percentile_rank")], standard_columns: { ...(f.output.standard_columns as object), pe_ttm_percentile: "未获取:无同源末值" } };
+    writeJson(path.join(f.d, "stages", "valuation.json"), missingStage);
+    run = loadRun(f.d, undefined, { plan: { valuation: { required: ["fetch_pe_history"], optional: [] } }, critical: [], endpoints: {} });
+    assert.deepEqual(validateStage("valuation", run).errors, []);
+    assert.equal(deriveStageStatus("valuation", true, false, run), "incomplete");
+    writeJson(path.join(f.d, "stages", "valuation.json"), { ...missingStage, status: "complete" });
+    assert.match(validateStage("valuation", loadRun(f.d, undefined, { plan: run.plan, critical: [], endpoints: {} })).errors.join("\n"), /有必需项缺口却把阶段标为 complete/);
+  } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+});
+
+
+test("B01-R2 T07:末日必须是有效日历日期，三处同时伪造零年份不能通过声明层", () => {
+  const f = boundSeriesFixture();
+  try {
+    const bad = structuredClone(f.record);
+    bad.inputs_resolved.history.latest.date = "0000-01-25";
+    bad.inputs_resolved.history.period = "0000-01-01..0000-01-25";
+    assert.match(validateCalcSlots("valuation", f.write(bad, [{ ...f.history, period: bad.inputs_resolved.history.period }, { ...f.current, period: "0000-01-25" }]), f.output).errors.join("\n"), /末值/);
+  } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+});
+
+
+/** 真实 CSV 与生产 CLI 回执；仅在临时目录建立合成序列。 */
+function boundarySeriesFixture(values: number[], region?: "US" | "HK") {
+  const f = boundSeriesFixture();
+  const column = region ? "pe_ttm" : "peTTM";
+  const lastDate = `2025-01-${String(values.length).padStart(2, "0")}`;
+  const period = `2025-01-01..${lastDate}`;
+  fs.writeFileSync(path.join(f.d, "raw", "pe.csv"), `date,${column},tradestatus\n` + values.map((value, i) => `2025-01-${String(i + 1).padStart(2, "0")},${value},1`).join("\n") + "\n");
+  const identity = region ? { source: "baidu_gushitong", market: region, symbol: region === "US" ? "AAPL" : "00700" } : {};
+  const history = { ...f.history, ...identity, field: region ? "pe_ttm_points" : f.history.field, value: values.length, period };
+  const current = { ...f.current, ...identity, value: values.at(-1)!, period: lastDate };
+  const spec = { ...f.record.inputs.history.history_csv, column, where: region ? {} : { tradestatus: "1" } };
+  const python = loadProductConfig(REPO, { env: process.env }).python ?? process.env.VRA_PYTHON ?? "python3";
+  const cfg = makeConfig({ symbol: current.symbol, market: current.market as "SZ", repoRoot: REPO, runId: "bound-boundary", python, runDir: f.d });
+  const script = region ? "baidu_valuation_global" : "fetch_pe_history";
+  const reload = () => loadRun(f.d, undefined, { plan: { valuation: { required: [script], optional: [] } }, critical: [], endpoints: {}, region });
+  const calculate = (value: number, extra: Record<string, unknown> = {}, includeLatest = true) => {
+    const inputSpec: Record<string, unknown> = { ...spec };
+    if (!includeLatest) delete inputSpec.include_latest;
+    const inputs = { history: { history_csv: inputSpec }, current: value, ...extra };
+    const result = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify(inputs), "--run-dir", f.d, "--evidence", history.id, current.id], { encoding: "utf8" });
+    assert.ok(result.status === 0 || result.status === 2, result.stdout + result.stderr);
+    const record = JSON.parse(result.stdout);
+    const stage = { ...f.output, calculation_ids: [record.calculation_id], standard_columns: { ...(f.output.standard_columns as object), pe_ttm_percentile: record.calculation_id } };
+    putFetch(f.d, script, "ok", [history, current], {}, { symbol: current.symbol, market: current.market,
+      primary_source: current.source, used_sources: [current.source] });
+    const ledger = loadLedgerFromDisk(f.d);
+    ledger[script].raw_files = { "fake.json": sha256File(path.join(f.d, "raw", "fake.json")), "pe.csv": sha256File(path.join(f.d, "raw", "pe.csv")) };
+    saveLedger(f.d, ledger);
+    writeJson(path.join(f.d, "calcs", "bound.json"), record);
+    writeJson(path.join(f.d, "stages", "valuation.json"), stage);
+    const run = reload();
+    return { record, stage, run };
+  };
+  return { ...f, cfg, calculate, reload };
+}
+
+test("B01-R2 R01:产品正样本参数只允许省略或布尔 true，真实回放不替代槽位约束", () => {
+  for (const region of [undefined, "US", "HK"] as const) {
+    const f = boundarySeriesFixture([...Array<number>(19).fill(10), 0], region);
+    try {
+      for (const extra of [{}, { exclude_nonpositive: true }]) {
+        const { record, stage, run } = f.calculate(0, extra);
+        assert.equal(record.output.status, "not_meaningful");
+        assert.deepEqual(validateCalcSlots("valuation", run, stage).errors, []);
+        assert.deepEqual(validateStage("valuation", run).errors, []);
+        assert.deepEqual(verifyCalcs(f.cfg, run).errors, []);
+      }
+      for (const value of [false, null, 0, 1, "true"]) {
+        const { record, stage, run } = f.calculate(0, { exclude_nonpositive: value });
+        assert.match(validateCalcSlots("valuation", run, stage).errors.join("\n"), /exclude_nonpositive/, `${region ?? "CN"}:${JSON.stringify(value)}`);
+        assert.match(validateStage("valuation", run).errors.join("\n"), /exclude_nonpositive/);
+        assert.deepEqual(verifyCalcs(f.cfg, run).errors, [], "同参数重放成功不能替代产品口径约束");
+        if (value === false) {
+          assert.equal(record.output.status, "ok");
+          assert.equal(record.output.value, 5, "保留通用公式 exclude_nonpositive=false 语义");
+        }
+      }
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  }
+});
+
+test("B01-R2 R02:近似末值改变并列排名或跨零时拒收，同结果容差与通用无 flag 重放保留", () => {
+  for (const region of [undefined, "US", "HK"] as const) {
+    for (const values of [Array<number>(20).fill(10), [...Array<number>(20).fill(10), 0]]) {
+      const f = boundarySeriesFixture(values, region);
+      try {
+        const latest = values.at(-1)!;
+        const exact = f.calculate(latest);
+        assert.deepEqual(validateCalcSlots("valuation", exact.run, exact.stage).errors, []);
+        assert.deepEqual(verifyCalcs(f.cfg, exact.run).errors, []);
+        assert.equal(exact.record.output.status, latest === 0 ? "not_meaningful" : "ok");
+        if (latest > 0) assert.equal(exact.record.output.value, 100);
+        const approximate = latest === 0 ? 1e-10 : 9.999999999;
+        const changed = f.calculate(approximate);
+        assert.deepEqual(validateCalcSlots("valuation", changed.run, changed.stage).errors, [], "声明层继续使用授权容差");
+        assert.equal(changed.record.output.status, "ok");
+        assert.equal(changed.record.output.value, 0);
+        assert.match(verifyCalcs(f.cfg, changed.run).errors.join("\n"), /末值.*数学结果/, `${region ?? "CN"}:${latest}`);
+        if (latest > 0) {
+          const harmless = f.calculate(10.000000001);
+          assert.deepEqual(validateCalcSlots("valuation", harmless.run, harmless.stage).errors, []);
+          assert.deepEqual(verifyCalcs(f.cfg, harmless.run).errors, [], "容差内不改变结果的值仍合法");
+          const generic = f.calculate(approximate, {}, false);
+          assert.deepEqual(verifyCalcs(f.cfg, generic.run).errors, [], "无 flag 通用 CLI 记录按既有语义重放");
+          assert.equal(generic.record.output.value, 0);
+        }
+      } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test("B01-R2 R08:保留消费序列时，账本原件缺失、非普通文件或摘要变化均拒收", () => {
+  for (const kind of ["missing", "directory", "symlink", "hash"] as const) {
+    const f = boundSeriesFixture();
+    try {
+      f.write();
+      const original = path.join(f.d, "raw", "sdk-original.csv");
+      fs.writeFileSync(original, "date,peTTM,tradestatus\n2025-01-02,2,1\n2025-01-01,1,1\n");
+      const ledger = loadLedgerFromDisk(f.d);
+      ledger.fetch_pe_history.raw_files["sdk-original.csv"] = sha256File(original);
+      saveLedger(f.d, ledger);
+      assert.deepEqual(validateFetchIntegrity(loadRun(f.d)).errors, []);
+      if (kind === "hash") fs.appendFileSync(original, "2025-01-03,3,1\n");
+      else {
+        fs.rmSync(original);
+        if (kind === "directory") fs.mkdirSync(original);
+        if (kind === "symlink") fs.symlinkSync(path.join(f.d, "raw", "pe.csv"), original);
+      }
+      let errors: string[] = [];
+      assert.doesNotThrow(() => { errors = validateFetchIntegrity(loadRun(f.d)).errors; });
+      assert.match(errors.join("\n"), /sdk-original\.csv/, kind);
+      assert.match(errors.join("\n"), kind === "missing" ? /已不存在/ : kind === "hash" ? /sha256 不一致/ : /不是普通文件|符号链接/);
+      assert.ok(fs.existsSync(path.join(f.d, "raw", "pe.csv")), "规范消费序列仍存在");
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  }
+});
+
+for (const region of [undefined, "US", "HK"] as const) {
+  test(`B01-R2 RECHECK-06 ${region ?? "CN"}:产品末值对照不误伤同运行的非槽位 opt-in 计算，普通复算仍覆盖它`, () => {
+    const f = boundarySeriesFixture(Array<number>(20).fill(10), region);
+    try {
+      const generic = f.calculate(9.999999999).record;
+      const product = f.calculate(10);
+      const extraFile = path.join(f.d, "calcs", "parallel.json");
+      writeJson(extraFile, generic);
+      assert.equal(generic.inputs_resolved.history.include_latest, true);
+      assert.equal(generic.output.value, 0);
+      assert.equal(product.record.output.value, 100);
+      assert.notEqual(generic.calculation_id, product.record.calculation_id);
+      let run = f.reload();
+      assert.equal(run.calcs.length, 2);
+      assert.deepEqual(validateStage("valuation", run).errors, []);
+      assert.deepEqual(verifyCalcs(f.cfg, run).errors, [], "未登记为产品槽位的通用阈值不强制改用末值");
+
+      // 登记在不声明此序列绑定的阶段，也不能借其它阶段的同名规则扩大作用域。
+      writeJson(path.join(f.d, "stages", "profile.json"), { stage: "profile", calculation_ids: [generic.calculation_id] });
+      assert.deepEqual(verifyCalcs(f.cfg, f.reload()).errors, []);
+
+      const tampered = structuredClone(generic); tampered.output.value = 1;
+      writeJson(extraFile, tampered);
+      assert.match(verifyCalcs(f.cfg, f.reload()).errors.join("\n"), /parallel\.json.*复算结果不一致/, "非槽位记录仍须通过原参数真实复算");
+      writeJson(extraFile, generic);
+
+      const assigned = { ...product.stage, calculation_ids: [product.record.calculation_id, generic.calculation_id] };
+      writeJson(path.join(f.d, "stages", "valuation.json"), assigned);
+      run = f.reload();
+      assert.deepEqual(validateStage("valuation", run).errors, [], "声明层仍采用原容差");
+      assert.match(verifyCalcs(f.cfg, run).errors.join("\n"), /parallel\.json.*末值.*数学结果/, "实际登记的记录必须接受末值结果对照");
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  });
+}
+
+for (const region of [undefined, "US", "HK"] as const) {
+  test(`B01-R2 ST-R04-01 ${region ?? "CN"}:标准列消费的末值回执必须登记到所属槽位，真实缺口保留未获取`, () => {
+    const f = boundarySeriesFixture(Array<number>(20).fill(10), region);
+    try {
+      const generic = f.calculate(9.999999999).record;
+      const product = f.calculate(10);
+      const parallel = path.join(f.d, "calcs", "parallel.json");
+      writeJson(parallel, generic);
+      assert.equal(generic.output.value, 0);
+      assert.equal(product.record.output.value, 100);
+      assert.deepEqual(validateStage("valuation", f.reload()).errors, []);
+      assert.deepEqual(verifyCalcs(f.cfg, f.reload()).errors, []);
+      const consumed = { ...product.stage, standard_columns: { ...(product.stage.standard_columns as object), pe_ttm_percentile: generic.calculation_id } };
+      writeJson(path.join(f.d, "stages", "valuation.json"), consumed);
+      assert.match(validateStage("valuation", f.reload()).errors.join("\n"), /standard_columns.*没有登记.*calculation_ids/);
+      assert.deepEqual(verifyCalcs(f.cfg, f.reload()).errors, [], "通用回执仍按原参数真实复算；消费门禁由阶段校验负责");
+      writeJson(path.join(f.d, "stages", "profile.json"), { stage: "profile", calculation_ids: [generic.calculation_id] });
+      assert.match(validateStage("valuation", f.reload()).errors.join("\n"), /standard_columns.*没有登记.*calculation_ids/, "登记在无此槽位的阶段不能替代所属阶段登记");
+      writeJson(path.join(f.d, "stages", "valuation.json"), { ...consumed, calculation_ids: [product.record.calculation_id, generic.calculation_id] });
+      assert.deepEqual(validateStage("valuation", f.reload()).errors, [], "登记后仍沿用声明配对容差");
+      assert.match(verifyCalcs(f.cfg, f.reload()).errors.join("\n"), /parallel\.json.*末值.*数学结果/, "登记不能代替产品末值真实复算");
+
+      // 真正删除同源末值证据；只引用历史证据的通用阈值计算仍是合法的独立计算。
+      const historyId = generic.inputs_refs[0].ref_id;
+      const result = spawnSync(f.cfg.python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify(generic.inputs), "--run-dir", f.d, "--evidence", historyId], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const independent = JSON.parse(result.stdout);
+      const script = region ? "baidu_valuation_global" : "fetch_pe_history";
+      const fetchFile = path.join(f.d, "fetch", `${script}.json`);
+      const fetched = JSON.parse(fs.readFileSync(fetchFile, "utf8"));
+      fetched.evidence = fetched.evidence.filter((e: { id: string }) => e.id === historyId);
+      writeJson(fetchFile, fetched);
+      const ledger = loadLedgerFromDisk(f.d); ledger[script].sha256 = sha256File(fetchFile); saveLedger(f.d, ledger);
+      fs.rmSync(path.join(f.d, "calcs", "bound.json")); fs.rmSync(parallel);
+      fs.rmSync(path.join(f.d, "stages", "profile.json"));
+      writeJson(path.join(f.d, "calcs", "independent.json"), independent);
+      const missing = { ...consumed, evidence_ids: [historyId], calculation_ids: [], gaps: [...product.stage.gaps, gap("percentile_rank")],
+        standard_columns: { ...(consumed.standard_columns as object), pe_ttm_percentile: independent.calculation_id } };
+      writeJson(path.join(f.d, "stages", "valuation.json"), missing);
+      assert.match(validateStage("valuation", f.reload()).errors.join("\n"), /standard_columns.*没有登记.*calculation_ids/);
+      missing.standard_columns.pe_ttm_percentile = "未获取:无同源末值";
+      writeJson(path.join(f.d, "stages", "valuation.json"), missing);
+      const run = f.reload();
+      assert.deepEqual(validateStage("valuation", run).errors, []);
+      assert.deepEqual(verifyCalcs(f.cfg, run).errors, []);
+      assert.equal(deriveStageStatus("valuation", true, false, run), "incomplete");
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  });
+}
+
+/** 专用端点的离线合同夹具：HTTP 替身，其余 source/mapper/capture/信封均走真实代码。
+ * 日期为合成标签；近三年是请求合同，不证明实源、完整三年覆盖或官方交易日历。
+ */
+function fetchGlobalSeries(d: string, region: "US" | "HK", tail: [string, number | string | null][]) {
+  const symbol = region === "US" ? "AAPL" : "00700";
+  const python = loadProductConfig(REPO, { env: process.env }).python ?? process.env.VRA_PYTHON ?? "python3";
+  const script = "baidu_pe_history_3y";
+  const source = `import json, sys
+from types import SimpleNamespace
+scripts, run_dir, symbol, tail = sys.argv[1:]
+sys.path.insert(0, scripts)
+import fetch_endpoint
+from sources import _http
+PE = "市盈率(TTM)"
+rows = [["2026-09-" + day, 10] for day in ["02", "03", "04", "08", "09", "10", "11", "14", "15", "16", "17", "18", "21", "22", "23", "24", "25", "28", "29", "30"]]
+rows += json.loads(tail)
+calls = []
+def get(url, params=None, **kwargs):
+    calls.append(params.copy())
+    body = {"Result": [{"DisplayData": {"resultData": {"tplData": {"result": {"chartInfo": [{"body": rows, "unit": ""}]}}}}}]}
+    return SimpleNamespace(content=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, url=url, json=lambda: body, raise_for_status=lambda: None)
+_http._session = lambda _: SimpleNamespace(get=get)
+sys.argv = ["fetch_endpoint.py", "--endpoint", "baidu_pe_history_3y", "--symbol", symbol, "--out-dir", run_dir, "--args", json.dumps({"period": "近三年", "indicators": PE})]
+exit_code = 0
+try:
+    fetch_endpoint.main()
+except SystemExit as ex:
+    exit_code = ex.code
+assert len(calls) == 1, calls
+request = calls[0]
+assert request["query"] == request["tag"] == PE
+assert request["chart_select"] == "近三年" and request["resource_id"] == "51171"
+assert request["market"] == ("us" if symbol == "AAPL" else "hk") and request["code"] == symbol
+sys.exit(exit_code)
+`;
+  const startedAt = new Date().toISOString(), started = performance.now();
+  const generated = spawnSync(python, ["-c", source, path.join(REPO, ".agents", "skills", "data-access", "scripts"), d, symbol, JSON.stringify(tail)], { encoding: "utf8", cwd: REPO });
+  const durationMs = Math.round(performance.now() - started), finishedAt = new Date().toISOString();
+  assert.ok(generated.status === 0 || generated.status === 2, generated.stdout + generated.stderr);
+  const file = path.join(d, "fetch", `${script}.json`);
+  const fetched = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(JSON.parse(generated.stdout), fetched);
+  assert.equal(fetched.extra.period, "近三年");
+  assert.deepEqual(fetched.extra.csv_columns, ["pe_ttm"]);
+  const raws = fetched.extra.raw_files as string[];
+  assert.equal(raws.length, 2, "保留 HTTP 原件和单序列提取 CSV");
+  const evidence = fetched.evidence as ReturnType<typeof ev>[];
+  const history = evidence.find(e => e.field === "pe_ttm_points")!;
+  const current = evidence.find(e => e.field === "pe_ttm_latest");
+  assert.equal(history.value, 20); assert.equal(history.period, "2026-09-02..2026-09-30");
+  const csv = fs.readFileSync(path.join(d, history.raw_ref), "utf8").trim().split(/\r?\n/);
+  assert.equal(csv[0], "date,pe_ttm"); assert.equal(csv.length, 21);
+  assert.ok(csv.slice(1).every(line => /^2026-09-\d{2},10(?:\.0)?$/.test(line)));
+  const ledger = loadLedgerFromDisk(d);
+  ledger[script] = { script, argv: ["--endpoint", script, "--symbol", symbol, "--out-dir", d, "--args", JSON.stringify({ period: "近三年", indicators: "市盈率(TTM)" })],
+    exit_code: generated.status, duration_ms: durationMs, status: fetched.status, file: `fetch/${script}.json`, sha256: sha256File(file),
+    raw_files: Object.fromEntries(raws.map(ref => [path.basename(ref), sha256File(path.join(d, ref))])), started_at: startedAt, finished_at: finishedAt, stage: "valuation" };
+  saveLedger(d, ledger);
+  const cfg = makeConfig({ symbol, market: region, repoRoot: REPO, runId: "dedicated-global-series", python, runDir: d });
+  const reload = () => loadRun(d, undefined, { plan: cfg.stagePlan, critical: cfg.criticalScripts, endpoints: cfg.endpoints, region });
+  const ids = current ? [history.id, current.id] : [history.id];
+  const calculate = (value: number) => {
+    const inputs = { history: { history_csv: { raw_ref: history.raw_ref, column: "pe_ttm", where: {}, date_column: "date", include_latest: true } }, current: value };
+    const result = spawnSync(python, [path.join(REPO, "calc", "cli.py"), "percentile_rank", "--args", JSON.stringify(inputs), "--run-dir", d, "--evidence", ...ids], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const record = JSON.parse(result.stdout);
+    const stage: StageOutput = { stage: "valuation", status: "incomplete", summary: "离线专用合同合成资料", evidence_ids: ids, calculation_ids: [record.calculation_id],
+      gaps: ["forward_pe", "pe_ttm_from_parts", "peg", "pe_digestion_scenarios", "forward_vs_ttm_judgement"].map(o => gap(o)),
+      standard_columns: { pe_deducted_x4: "未获取:本区域不适用", forward_pe: "未获取:合成缺口", pe_ttm_percentile: record.calculation_id, peg: "未获取:合成缺口", forward_cagr: "未获取:合成缺口", ttm_yoy: "未获取:合成缺口", qoq: "未获取:本区域不适用" } };
+    writeJson(path.join(d, "calcs", "bound.json"), record); writeJson(path.join(d, "stages", "valuation.json"), stage);
+    return { record, stage, run: reload() };
+  };
+  return { d, cfg, history, current, fetched, calculate, reload };
+}
+
+function dedicatedGlobalSeriesFixture(region: "US" | "HK") {
+  const f = fetchGlobalSeries(tmpRun(), region, [["2026-10-03", 10], ["2026-10-04", null]]);
+  const { current, history, fetched } = f;
+  assert.equal(fetched.status, "ok");
+  assert.deepEqual(fetched.extra.series_filters["市盈率(TTM)"], { skipped_missing: 1, dropped_weekend: 1 });
+  assert.equal(fetched.evidence.length, 2);
+  assert.ok(current);
+  assert.equal(current.value, 10); assert.equal(current.period, "2026-09-30");
+  for (const key of ["source", "raw_ref", "symbol", "market"] as const) assert.equal(current[key], history[key]);
+  return { ...f, current };
+}
+
+for (const region of ["US", "HK"] as const) {
+  for (const [value, weekend] of [[null, false], ["", false], ["-", false], ["--", false], [null, true]] as const) {
+    test(`百度 PE ${region} 末日缺值 ${JSON.stringify(value)}${weekend ? " 后接周末" : ""}：20 个正样本也不能回退计算分位`, () => {
+      const d = tmpRun();
+      try {
+        const tail: [string, string | number | null][] = [["2026-10-02", value]];
+        if (weekend) tail.push(["2026-10-03", 10], ["2026-10-04", null]);
+        const f = fetchGlobalSeries(d, region, tail);
+        assert.equal(f.fetched.status, "partial");
+        assert.equal(f.fetched.evidence.length, 1);
+        assert.equal(f.current, undefined);
+        assert.deepEqual(f.fetched.extra.series_filters["市盈率(TTM)"], weekend
+          ? { skipped_missing: 2, dropped_weekend: 1 } : { skipped_missing: 1, dropped_weekend: 0 });
+        assert.deepEqual(f.fetched.missing.map((m: { field: string; period: string }) => [m.field, m.period]), [["pe_ttm_latest", "2026-10-02"]]);
+
+        // 即使手动把旧末值传给通用计算，真实回执也不能进入估值列。
+        const { record, stage, run } = f.calculate(10);
+        assert.equal(record.inputs_resolved.history.latest.date, "2026-09-30");
+        assert.equal(record.output.value, 100);
+        assert.match(validateStage("valuation", run).errors.join("\n"), /field=pe_ttm_latest/);
+
+        fs.rmSync(path.join(d, "calcs", "bound.json"));
+        writeJson(path.join(d, "stages", "valuation.json"), { ...stage, calculation_ids: [],
+          gaps: [...stage.gaps, gap("percentile_rank", "upstream_missing")],
+          standard_columns: { ...(stage.standard_columns as object), pe_ttm_percentile: "未获取:末日 PE 缺失" } });
+        const missing = f.reload();
+        assert.deepEqual(validateStage("valuation", missing).errors, []);
+        assert.deepEqual(verifyCalcs(f.cfg, missing).errors, []);
+        assert.equal(deriveStageStatus("valuation", true, false, missing), "incomplete");
+      } finally { fs.rmSync(d, { recursive: true, force: true }); }
+    });
+  }
+
+  test(`B01-R2 T03 ${region}:专用三年单序列合同与独立前瞻并列，完整阶段校验及真实回放通过`, () => {
+    const f = dedicatedGlobalSeriesFixture(region);
+    try {
+      const product = f.calculate(10);
+      assert.equal(product.record.output.value, 100);
+      assert.deepEqual(product.record.inputs_resolved.history.latest, { date: "2026-09-30", value: 10 });
+      const currency = region === "US" ? "USD" : "HKD";
+      const unit = region === "US" ? "美元" : "港元";
+      const identity = { market: region, symbol: region === "US" ? "AAPL" : "00700", currency };
+      const price = ev("ev-fac001", "price", 120, { ...identity, unit, source: "tencent", period: f.current.period });
+      const eps = ev("ev-fac002", "eps_consensus_mean", 6, { ...identity, unit: `${unit}/股`, source: "yahoo", period: "FY2026" });
+      putFetch(f.d, "global_quote_ref", "ok", [price], {}, { market: region, symbol: identity.symbol, primary_source: "tencent", used_sources: ["tencent"] });
+      putFetch(f.d, "yahoo_consensus", "ok", [eps], { current_fy: "FY2026" }, { market: region, symbol: identity.symbol, primary_source: "yahoo", used_sources: ["yahoo"] });
+      const inputs = { price: 120, eps_forecast: 6, price_unit: unit, eps_unit: `${unit}/股` };
+      const result = spawnSync(f.cfg.python, [path.join(REPO, "calc", "cli.py"), "forward_pe", "--args", JSON.stringify(inputs), "--run-dir", f.d, "--evidence", price.id, eps.id], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const forward = JSON.parse(result.stdout);
+      assert.equal(forward.output.value, 20);
+      writeJson(path.join(f.d, "calcs", "forward.json"), forward);
+      const stage = { ...product.stage, evidence_ids: [...product.stage.evidence_ids, price.id, eps.id],
+        calculation_ids: [product.record.calculation_id, forward.calculation_id],
+        gaps: product.stage.gaps.filter(g => g.operation !== "forward_pe"),
+        standard_columns: { ...(product.stage.standard_columns as object), forward_pe: forward.calculation_id } };
+      writeJson(path.join(f.d, "stages", "valuation.json"), stage);
+      const run = f.reload();
+      assert.equal(run.region, region);
+      assert.equal(run.fetch.baidu_pe_history_3y.market, region);
+      assert.equal(run.fetch.baidu_pe_history_3y.symbol, identity.symbol);
+      assert.deepEqual(run.stage("valuation")?.calculation_ids, stage.calculation_ids);
+      assert.deepEqual(validateStage("valuation", run).errors, [], "完整 schema/账本/引用/区域槽位校验，不只检查槽位函数");
+      assert.deepEqual(verifyCalcs(f.cfg, run).errors, []);
+      assert.equal(deriveStageStatus("valuation", true, false, run), "incomplete", "其它已披露缺口仍保留，不能冒称完整研究");
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  });
+}
+
+
+/** R06 复用真实离线序列与 CLI，只为标准列错用回执构造独立前瞻值。 */
+function percentileColumnFixture(region?: "US" | "HK") {
+  const f = region ? dedicatedGlobalSeriesFixture(region) : boundarySeriesFixture(Array<number>(20).fill(10));
+  const product = f.calculate(10);
+  const unit = region === "US" ? "美元" : region === "HK" ? "港元" : "元";
+  const identity = { market: region ?? "SZ", symbol: region === "US" ? "AAPL" : region === "HK" ? "00700" : "300308",
+    currency: region === "US" ? "USD" : region === "HK" ? "HKD" : "CNY" };
+  const price = ev("ev-fac001", "price", 120, { ...identity, unit, source: "tencent", period: f.current.period });
+  const eps = ev("ev-fac002", "eps_consensus_mean", 6, { ...identity, unit: `${unit}/股`, source: "yahoo", period: "FY2026" });
+  const forecastScript = region ? "yahoo_consensus" : "fetch_estimates";
+  putFetch(f.d, region ? "global_quote_ref" : "fetch_quote", "ok", [price], {}, { market: identity.market, symbol: identity.symbol, primary_source: "tencent", used_sources: ["tencent"] });
+  putFetch(f.d, forecastScript, "ok", [eps], { current_fy: "FY2026" }, { market: identity.market, symbol: identity.symbol, primary_source: "yahoo", used_sources: ["yahoo"] });
+  const recordFor = (fn: string, inputs: Record<string, unknown>, evidenceIds: string[]) => {
+    const result = spawnSync(f.cfg.python, [path.join(REPO, "calc", "cli.py"), fn, "--args", JSON.stringify(inputs), "--run-dir", f.d, "--evidence", ...evidenceIds], { encoding: "utf8" });
+    assert.equal(result.status, 0, `fixture ${fn}: ${result.stdout}${result.stderr}`);
+    return JSON.parse(result.stdout);
+  };
+  const forward = recordFor("forward_pe", { price: 120, eps_forecast: 6, price_unit: unit, eps_unit: `${unit}/股` }, [price.id, eps.id]);
+  assert.equal(product.record.output.value, 100, "fixture 产品分位为 100");
+  assert.equal(forward.output.value, 20, "fixture 独立前瞻 PE 为 20");
+  writeJson(path.join(f.d, "calcs", "forward.json"), forward);
+  const stage: StageOutput = { ...product.stage, evidence_ids: [...product.stage.evidence_ids, price.id, eps.id],
+    calculation_ids: [product.record.calculation_id, forward.calculation_id],
+    gaps: product.stage.gaps.filter(g => g.operation !== "forward_pe"),
+    standard_columns: { ...(product.stage.standard_columns as object), forward_pe: forward.calculation_id } };
+  writeJson(path.join(f.d, "stages", "valuation.json"), stage);
+  return { ...f, product, forward, eps, forecastScript, identity, stage, recordFor };
+}
+
+/** 可选留存仅属于测试：复制合成运行原件及实际检查返回，不改变生产配置。 */
+function capturePercentileColumnCase(runDir: string, region: string | undefined, variant: string, step: string, checks: unknown) {
+  const root = process.env.VRA_B01_R06_TEST_EVIDENCE;
+  if (!root) return;
+  const target = path.join(root, region ?? "CN", variant, step);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.cpSync(runDir, target, { recursive: true });
+  writeJson(path.join(target, "checks.json"), checks);
+}
+
+for (const region of [undefined, "US", "HK"] as const) {
+  for (const variant of ["wrong-function", "missing-latest"] as const) {
+    test(`B01-R2 R06 ${region ?? "CN"} ${variant}:PE 分位列不得消费合法前瞻 PE 回执`, () => {
+      const f = percentileColumnFixture(region);
+      try {
+        const before = f.reload();
+        const baseline = { stage: validateStage("valuation", before), replay: verifyCalcs(f.cfg, before) };
+        capturePercentileColumnCase(f.d, region, variant, "baseline", baseline);
+        assert.deepEqual(baseline.stage.errors, [], "fixture 完整阶段正控");
+        assert.deepEqual(baseline.replay.errors, [], "fixture 两个真实回执均可重放");
+        let stage = f.stage;
+        if (variant === "missing-latest") {
+          const script = region ? "baidu_pe_history_3y" : "fetch_pe_history";
+          const file = path.join(f.d, "fetch", `${script}.json`);
+          const fetched = JSON.parse(fs.readFileSync(file, "utf8"));
+          fetched.evidence = fetched.evidence.filter((e: { id: string }) => e.id !== f.current.id);
+          writeJson(file, fetched);
+          const ledger = loadLedgerFromDisk(f.d); ledger[script].sha256 = sha256File(file); saveLedger(f.d, ledger);
+          fs.rmSync(path.join(f.d, "calcs", "bound.json"));
+          stage = { ...stage, evidence_ids: stage.evidence_ids.filter(id => id !== f.current.id), calculation_ids: [f.forward.calculation_id],
+            gaps: [...stage.gaps, gap("percentile_rank")], standard_columns: { ...(stage.standard_columns as object), pe_ttm_percentile: "未获取:无同源末值" } };
+          writeJson(path.join(f.d, "stages", "valuation.json"), stage);
+          const missing = f.reload();
+          const unavailable = { stage: validateStage("valuation", missing), replay: verifyCalcs(f.cfg, missing), status: deriveStageStatus("valuation", true, false, missing) };
+          capturePercentileColumnCase(f.d, region, variant, "unavailable", unavailable);
+          assert.ok([...missing.evidence.values()].every(e => e.field !== "pe_ttm_latest"), "fixture 已真实删除同源末值证据");
+          assert.deepEqual(unavailable.stage.errors, [], "未获取与真实缺口仍合法");
+          assert.deepEqual(unavailable.replay.errors, [], "剩余前瞻回执仍可重放");
+          assert.equal(unavailable.status, "incomplete");
+        }
+        const consumed = { ...stage, standard_columns: { ...(stage.standard_columns as object), pe_ttm_percentile: f.forward.calculation_id } };
+        writeJson(path.join(f.d, "stages", "valuation.json"), consumed);
+        const run = f.reload();
+        const actual = { stage: validateStage("valuation", run), replay: verifyCalcs(f.cfg, run) };
+        capturePercentileColumnCase(f.d, region, variant, "wrong-reference", actual);
+        assert.deepEqual(actual.replay.errors, [], "错用列不改变真实计算回执；函数与列的关系由阶段校验拒收");
+        assert.match(actual.stage.errors.join("\n"), /standard_columns\.pe_ttm_percentile.*percentile_rank/,
+          `${variant === "missing-latest" ? "SPEC-R05-01" : "ST-R05-01"}: PE 分位列错用 forward_pe 必须拒收`);
+      } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+    });
+  }
+
+  test(`B01-R2 R06 ${region ?? "CN"} positive:分位、前瞻和上游列并列，未消费通用回执仍按原参数重放`, () => {
+    const f = percentileColumnFixture(region);
+    try {
+      const years = region ? 1 : 2;
+      const future = { ...f.eps, id: "ev-fac003", value: 9, period: `FY${2026 + years}` };
+      putFetch(f.d, f.forecastScript, "ok", [f.eps, future], { current_fy: "FY2026" }, { market: f.identity.market, symbol: f.identity.symbol, primary_source: "yahoo", used_sources: ["yahoo"] });
+      const cagr = f.recordFor("forward_cagr", { eps_t: 6, eps_t_plus_n: 9, years }, [f.eps.id, future.id]);
+      const generic = f.recordFor("percentile_rank", { ...f.product.record.inputs, current: 9.999999999 }, f.product.record.inputs_refs.map((ref: { ref_id: string }) => ref.ref_id));
+      writeJson(path.join(f.d, "calcs", "upstream.json"), cagr);
+      writeJson(path.join(f.d, "calcs", "generic.json"), generic);
+      const estimates: StageOutput = { stage: "estimates", status: "incomplete", summary: "合成一致预期", evidence_ids: [f.eps.id, future.id], calculation_ids: [cagr.calculation_id], gaps: [gap("consensus_dispersion")] };
+      writeJson(path.join(f.d, "stages", "estimates.json"), estimates);
+      const stage = { ...f.stage, standard_columns: { ...(f.stage.standard_columns as object), forward_cagr: cagr.calculation_id } };
+      writeJson(path.join(f.d, "stages", "valuation.json"), stage);
+      const run = f.reload();
+      const actual = { stage: validateStage("valuation", run), upstream: validateCalcSlots("estimates", run, estimates), replay: verifyCalcs(f.cfg, run) };
+      capturePercentileColumnCase(f.d, region, "positive", "parallel", actual);
+      assert.equal(generic.output.value, 0);
+      assert.equal(f.product.record.output.value, 100);
+      assert.ok(!stage.calculation_ids.includes(cagr.calculation_id), "普通上游列仍引用所属上游阶段的计算");
+      assert.ok(!stage.calculation_ids.includes(generic.calculation_id), "通用阈值计算不登记到产品槽位或标准列");
+      assert.deepEqual(actual.upstream.errors, [], "上游回执通过原区域槽位");
+      assert.deepEqual(actual.stage.errors, [], "合法分位、前瞻与普通上游列保持并列");
+      assert.deepEqual(actual.replay.errors, [], "所有回执均真实重放，通用回执仍用原参数");
+    } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
+  });
+}

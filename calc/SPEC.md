@@ -19,6 +19,8 @@
   其中 `history_csv` 实参被替换为文件身份 `{raw_ref, column, where, sha256, rows_used}`;实参规范化:键排序、-0.0→0.0。
   `--evidence` 必须匹配 `ev-[0-9a-f]{6,}`,`--calc` 必须匹配 `calc-[0-9a-f]{6,}`;去重、按(类型, id)排序后写入 `inputs_refs`。
   序列参数 `{"history_csv": {raw_ref, column, where}}`:raw_ref 必须是相对路径(任何绝对路径一律拒绝,含 raw/ 内的),从 `<run-dir>/raw/` 加载,realpath 解析后必须仍在 raw/ 内(拒绝 `..`、符号链接越界、raw/ 外文件);加载记录写入 `inputs_resolved`。
+  `history_csv.include_latest` 为可选严格开关:不存在时旧解析结构、文件身份与计算 ID 不变;存在时只接受布尔字面量 `true`。启用时必须显式提供 `date_column`;若提供 where 必须是对象(拒绝 null/数组/标量),CSV 读取保留引号内逗号与换行的字段边界;where 筛选后非空、日期为有效 YYYY-MM-DD 且严格递增唯一,所选数值列每行均为有限数(零/负保留)。loader 不排序、不去重、不回退正值;坏输入为 error,不是 not_meaningful。
+  启用后 `inputs_resolved.<arg>` 及该参数的规范化身份增加 `include_latest:true` 和 `latest:{date,value}`(同一所选序列末行的日期与有限数字),参与本次 ID;不提升 CALC_VERSION。
   输入 JSON 严格解析:`NaN` / `Infinity` 字面量 → bad_args;输出兜底信封不回显原始输入,保证 stdout 永远是严格 JSON。
   错误分类(`output.details.kind`):`bad_args`(参数名 / JSON 解析)、`bad_refs`、`bad_input`(序列加载)、`internal_error`(纯函数抛异常 = 库缺陷)、`nonfinite_output`(最后一道闸)。
   退出码:0 = ok;2 = not_meaningful;3 = error。
@@ -68,8 +70,10 @@
 - TTM 序列同理:`ttm_sum / ttm_yoy / qoq(…, unit=元, money=true)`。
 - TTM 同比主用 `net_profit_parent_cum`(归母,与一致预期 EPS 同口径);扣非口径并列作交叉。
 - 前瞻 CAGR:`eps_t` = FY T 一致预期均值,`eps_t_plus_n` = FY T+2 均值,`years=2`;T = 当前财年(Asia/Shanghai)。
-- 分位:`percentile_rank(history={"history_csv": {raw_ref: baostock CSV, column: peTTM, where: {tradestatus: "1"}, date_column: date}}, current = pe_ttm)`。
-- 港美股(0.5.0):财务只用按公告日筛过的累计值(`global_financials_pit` 的 `*_cum`),TTM 用 `ttm_from_ytd`、同比用 `ttm_yoy_from_ytd`(money=true,unit 照抄证据);不算扣非×4 PE 与单季环比。一致预期只有 FY T 与 T+1:前瞻 CAGR `years=1`,分歧度看 T+1。币种不同(如港股股价港元、财报人民币)时 `forward_pe` / `pe_ttm_from_parts` 带汇率,汇率与单位照抄 `fx_rates` 证据。分位用百度估值历史:`history_csv: {raw_ref: baidu_pe_history_3y 的 CSV, column: pe_ttm, where: {}, date_column: date}`,`current = pe_ttm_latest`。
+- 分位:`percentile_rank(history={"history_csv": {raw_ref: baostock CSV, column: peTTM, where: {tradestatus: "1"}, date_column: date, include_latest: true}}, current = fetch_pe_history.pe_ttm_latest)`。
+- 港美股(0.5.0):财务只用按公告日筛过的累计值(`global_financials_pit` 的 `*_cum`),TTM 用 `ttm_from_ytd`、同比用 `ttm_yoy_from_ytd`(money=true,unit 照抄证据);不算扣非×4 PE 与单季环比。一致预期只有 FY T 与 T+1:前瞻 CAGR `years=1`,分歧度看 T+1。币种不同(如港股股价港元、财报人民币)时 `forward_pe` / `pe_ttm_from_parts` 带汇率,汇率与单位照抄 `fx_rates` 证据。分位用百度估值历史:`history_csv: {raw_ref: baidu_pe_history_3y 的 CSV, column: pe_ttm, where: {}, date_column: date, include_latest: true}`,`current = pe_ttm_latest`。
+- 两市场新分位必须同时引用该历史 points 与同批 `pe_ttm_latest`:source/raw_ref/symbol/market 精确一致且非空,current.period 等于所选末日,输入/current 证据/latest 元数据按现有 1e-9 相对容差联合匹配,再由生产 CLI 重放核对实际文件。容差内但不同的 current 另用真实重放末值作对照,数学结果(status/value/unit/display)改变即拒收;产品槽位的 exclude_nonpositive 只能省略或为布尔 true。通用 calc 接口不自行承担垂类证据配对保证。腾讯报价 PE 另列对照,不作 C21 分位 current。
+- 分位仍为 count(history≤current)/n×100,至少20个有效正值,末日观察包含在历史内且跨日同值全部计入。有限末值≤0为 not_meaningful,不得回退;缺证或非法输入拒收。旧回执/报告只读原样保留,无flag旧通用调用兼容,旧PE回执按新槽位重验缺项则拒收,必需计算缺口按阶段规则降为 incomplete。样本数不证明官方日历或 PIT。
 - 判读阈值默认 10 个百分点,可配置;"锚"只用于消化年数,本产品不输出价格锚(红线)。
 
 ## 2b. 技术指标与筹码分布(indicators.py,0.3.0 新增;数值不解读)

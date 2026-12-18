@@ -1,6 +1,7 @@
 """cli.py 测试:退出码语义、calculation_id 身份规则、引用校验、序列文件加载与路径安全、错误分类。"""
 from __future__ import annotations
 
+import csv
 import json
 import os
 import subprocess
@@ -109,7 +110,7 @@ def _make_run_dir(tmp_path, values=None):
     raw.mkdir()
     values = values or list(range(1, 26))
     rows = ["date,peTTM,tradestatus"] + [f"2025-01-{i:02d},{v},1" for i, v in enumerate(values, 1)] + ["2025-02-01,999,0"]
-    (raw / "pe.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (raw / "pe.csv").write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -217,3 +218,262 @@ def test_absolute_raw_ref_rejected_even_inside_raw(tmp_path):
     rc, out = run("percentile_rank", "--args", json.dumps({"history": {"history_csv": {"raw_ref": abs_inside, "column": "peTTM"}}, "current": 1}),
                   "--run-dir", str(run_dir))
     assert rc == 3 and out["output"]["details"]["kind"] == "bad_input"
+
+
+def _latest_args(current=25):
+    return {"history": {"history_csv": {"raw_ref": "raw/pe.csv", "column": "peTTM",
+            "where": {"tradestatus": "1"}, "date_column": "date", "include_latest": True}}, "current": current}
+
+
+def test_history_csv_latest_is_the_last_selected_row_and_changes_identity(tmp_path):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir), "--evidence", "ev-aaaaaa")
+    assert rc == 0, out
+    rec = out["inputs_resolved"]["history"]
+    assert rec["include_latest"] is True
+    assert rec["latest"] == {"date": "2025-01-25", "value": 25.0}
+    assert rec["period"] == "2025-01-01..2025-01-25"
+    assert (rec["rows_total"], rec["rows_used"]) == (26, 25)
+    assert out["output"]["value"] == 100.0 and out["output"]["details"]["n"] == 25
+    assert out["calculation_id"] != "calc-805c739bde1eb66c"  # same CSV/date_column without opt-in
+    _, records, identity = cli.resolve_inputs(args, str(run_dir))
+    assert identity["history"]["history_csv"]["include_latest"] is True
+    assert identity["history"]["history_csv"]["latest"] == {"date": "2025-01-25", "value": 25.0}
+    replay = cli.run("percentile_rank", args, ["ev-aaaaaa"], run_dir=str(run_dir))
+    assert replay == out and records == out["inputs_resolved"]
+
+
+@pytest.mark.parametrize("flag", [False, None, 0, 1, "true", [], {}])
+def test_history_csv_latest_accepts_only_literal_true(tmp_path, flag):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    args["history"]["history_csv"]["include_latest"] = flag
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+    assert "include_latest" in out["output"]["reason"]
+
+
+@pytest.mark.parametrize("where", [None, False, 0, "", [], ["tradestatus"], "tradestatus"])
+def test_history_csv_latest_rejects_nonobject_where_with_json_error(tmp_path, where):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    args["history"]["history_csv"]["where"] = where
+    p = subprocess.run([sys.executable, CLI, "percentile_rank", "--args", json.dumps(args),
+                        "--run-dir", str(run_dir)], capture_output=True, text=True)
+    assert p.returncode == 3 and "Traceback" not in p.stderr, (p.stdout, p.stderr)
+    out = json.loads(p.stdout)
+    assert out["output"]["details"]["kind"] == "bad_input" and "where" in out["output"]["reason"]
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+
+
+@pytest.mark.parametrize("column", [None, False, True, 0, 1, "", [], ["peTTM"], {}, {"name": "peTTM"}])
+def test_history_csv_latest_rejects_invalid_column_with_json_error(tmp_path, column):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    args["history"]["history_csv"]["column"] = column
+    p = subprocess.run([sys.executable, CLI, "percentile_rank", "--args", json.dumps(args),
+                        "--run-dir", str(run_dir)], capture_output=True, text=True)
+    assert p.returncode == 3 and "Traceback" not in p.stderr, (p.stdout, p.stderr)
+    out = json.loads(p.stdout)
+    assert out["output"]["details"]["kind"] == "bad_input"
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+
+
+def test_history_csv_latest_rejects_missing_filter_column(tmp_path):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args(999)
+    args["history"]["history_csv"]["where"] = {"missing": "None"}
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+
+
+def test_history_csv_latest_does_not_match_missing_filter_cells_as_text(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "pe.csv").write_text("date,peTTM,tradestatus\n" +
+                               "".join(f"2025-01-{day:02d},{day}\n" for day in range(1, 21)))
+    args = _latest_args(20)
+    args["history"]["history_csv"]["where"] = {"tradestatus": "None"}
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(tmp_path))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+
+
+def test_history_csv_latest_matches_literal_none_but_not_missing_cells(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "pe.csv").write_text("date,peTTM,tradestatus\n" +
+                               "".join(f"2025-01-{day:02d},{day},None\n" for day in range(1, 21)) +
+                               "2025-01-21,999\n")
+    args = _latest_args(20)
+    args["history"]["history_csv"]["where"] = {"tradestatus": "None"}
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(tmp_path))
+    assert rc == 0 and out["output"]["value"] == 100.0, out
+    rec = out["inputs_resolved"]["history"]
+    assert (rec["rows_total"], rec["rows_used"]) == (21, 20)
+    assert rec["latest"] == {"date": "2025-01-20", "value": 20.0}
+    assert rec["where"] == {"tradestatus": "None"}
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_history_csv_latest_accepts_empty_or_omitted_where(tmp_path, omit):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args(999)
+    spec = args["history"]["history_csv"]
+    if omit:
+        del spec["where"]
+    else:
+        spec["where"] = {}
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 0 and out["inputs_resolved"]["history"]["rows_used"] == 26
+    assert out["inputs_resolved"]["history"]["where"] == {}
+
+
+@pytest.mark.parametrize("date_column", [None, "", "missing", False, []])
+def test_history_csv_latest_requires_a_real_date_column(tmp_path, date_column):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    args["history"]["history_csv"]["date_column"] = date_column
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+
+
+def test_history_csv_latest_rejects_missing_date_column_or_empty_selection(tmp_path):
+    run_dir = _make_run_dir(tmp_path)
+    args = _latest_args()
+    del args["history"]["history_csv"]["date_column"]
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    args = _latest_args()
+    args["history"]["history_csv"]["where"] = {"tradestatus": "absent"}
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+
+
+@pytest.mark.parametrize("dates", [
+    ["2025-01-01", "2025-01-01"], ["2025-01-02", "2025-01-01"],
+    ["2025-01-01", "2025-02-30"], ["2025-01-01", "2025-1-02"], ["2025-01-01", ""],
+])
+def test_history_csv_latest_rejects_invalid_duplicate_or_unordered_dates(tmp_path, dates):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "pe.csv").write_text("date,peTTM,tradestatus\n" + "".join(f"{d},10,1\n" for d in dates))
+    rc, out = run("percentile_rank", "--args", json.dumps(_latest_args(10)), "--run-dir", str(tmp_path))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None
+
+
+@pytest.mark.parametrize("bad", ["", "not-a-number", "NaN", "Inf", "-Inf", "1e309"])
+@pytest.mark.parametrize("position", [12, 24], ids=["middle", "last"])
+def test_history_csv_latest_rejects_every_selected_nonfinite_or_invalid_value(tmp_path, bad, position):
+    values = list(range(1, 26))
+    values[position] = bad
+    run_dir = _make_run_dir(tmp_path, values)
+    rc, out = run("percentile_rank", "--args", json.dumps(_latest_args()), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+    json.dumps(out, allow_nan=False)
+
+
+@pytest.mark.parametrize("bad", ["10,bad", "1\n0", "1\r0", "1\r\n0", '1"0'])
+def test_history_csv_latest_preserves_quoted_invalid_field_boundaries(tmp_path, bad):
+    run_dir = _make_run_dir(tmp_path)
+    with (run_dir / "raw" / "pe.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["date", "peTTM", "tradestatus"])
+        for day in range(1, 26):
+            writer.writerow([f"2025-01-{day:02d}", bad if day == 12 else 10, "1"])
+    rc, out = run("percentile_rank", "--args", json.dumps(_latest_args(10)), "--run-dir", str(run_dir))
+    assert rc == 3 and out["output"]["details"]["kind"] == "bad_input", out
+    assert out["calculation_id"] is None
+
+
+def test_history_csv_latest_returns_bad_input_for_parser_field_limit(tmp_path):
+    values = list(range(1, 26))
+    values[11] = "x" * (csv.field_size_limit() + 1)
+    run_dir = _make_run_dir(tmp_path, values)
+    p = subprocess.run([sys.executable, CLI, "percentile_rank", "--args", json.dumps(_latest_args()),
+                        "--run-dir", str(run_dir)], capture_output=True, text=True)
+    assert p.returncode == 3 and "Traceback" not in p.stdout + p.stderr, (p.stdout, p.stderr)
+    out = json.loads(p.stdout)
+    assert out["output"]["status"] == "error" and out["output"]["details"]["kind"] == "bad_input"
+    assert out["calculation_id"] is None and out["inputs_resolved"] == {}
+    assert out["output"]["value"] is None and out["output"]["display"] is None
+    json.dumps(out, allow_nan=False)
+
+
+def test_history_csv_without_latest_preserves_parser_field_limit_error(tmp_path):
+    values = list(range(1, 26))
+    values[11] = "x" * (csv.field_size_limit() + 1)
+    run_dir = _make_run_dir(tmp_path, values)
+    args = _latest_args()
+    del args["history"]["history_csv"]["include_latest"]
+    with pytest.raises(csv.Error, match="field larger than field limit"):
+        cli.run("percentile_rank", args, run_dir=str(run_dir))
+
+
+@pytest.mark.parametrize("latest", [0, -2])
+def test_history_csv_latest_keeps_nonpositive_last_value_without_fallback(tmp_path, latest):
+    run_dir = _make_run_dir(tmp_path, list(range(1, 21)) + [latest])
+    rc, out = run("percentile_rank", "--args", json.dumps(_latest_args(latest)), "--run-dir", str(run_dir))
+    assert rc == 2 and out["output"]["status"] == "not_meaningful", out
+    assert out["inputs_resolved"]["history"]["latest"] == {"date": "2025-01-21", "value": latest}
+    assert out["output"]["details"] == {"n": 20, "skipped": 1}
+
+
+def test_history_csv_latest_ignores_filtered_numeric_garbage_and_keeps_cross_day_ties(tmp_path):
+    run_dir = _make_run_dir(tmp_path, [10] * 25)
+    csv_file = run_dir / "raw" / "pe.csv"
+    csv_file.write_text(csv_file.read_text().replace("2025-02-01,999,0", "2025-02-01,NaN,0"))
+    rc, out = run("percentile_rank", "--args", json.dumps(_latest_args(10)), "--run-dir", str(run_dir))
+    assert rc == 0 and out["output"]["value"] == 100.0, out
+    assert out["output"]["details"]["n"] == 25
+    assert out["inputs_resolved"]["history"]["latest"] == {"date": "2025-01-25", "value": 10.0}
+
+
+@pytest.mark.parametrize("dated,expected_id", [(False, "calc-31126a9f139bab28"), (True, "calc-805c739bde1eb66c")])
+def test_history_csv_without_latest_preserves_frozen_identity_and_record(tmp_path, dated, expected_id):
+    run_dir = _make_run_dir(tmp_path)
+    spec = {"raw_ref": "raw/pe.csv", "column": "peTTM", "where": {"tradestatus": "1"}}
+    expected = {"raw_ref": "raw/pe.csv", "sha256": "bef971f306b48f2eb73168eea87f96cc01542de9655d62b258ba9933c7a9fd92",
+                "column": "peTTM", "where": {"tradestatus": "1"}, "rows_total": 26, "rows_used": 25}
+    if dated:
+        spec["date_column"] = "date"
+        expected.update(date_column="date", period="2025-01-01..2025-01-25")
+    out = cli.run("percentile_rank", {"history": {"history_csv": spec}, "current": 25}, ["ev-aaaaaa"], run_dir=str(run_dir))
+    assert out["calculation_id"] == expected_id
+    assert out["inputs_resolved"] == {"history": expected}
+    assert out["output"] == {"status": "ok", "value": 100.0, "unit": "%", "reason": "", "details": {
+        "n": 25, "skipped": 0, "min": 1.0, "median": 13.0, "max": 25.0, "current": 25.0}, "display": "100.00%"}
+
+
+def test_history_csv_without_latest_still_skips_dirty_values(tmp_path):
+    run_dir = _make_run_dir(tmp_path, list(range(1, 21)) + ["", "x", "NaN", "Inf", "-Inf"])
+    args = _latest_args(20)
+    del args["history"]["history_csv"]["include_latest"]
+    rc, out = run("percentile_rank", "--args", json.dumps(args), "--run-dir", str(run_dir))
+    assert rc == 0 and out["output"]["value"] == 100.0, out
+    assert (out["output"]["details"]["n"], out["output"]["details"]["skipped"]) == (20, 5)
+    assert "latest" not in out["inputs_resolved"]["history"]
+
+
+def test_inline_and_json_history_preserve_frozen_identity_and_record(tmp_path):
+    inline = cli.run("percentile_rank", {"history": list(range(1, 26)), "current": 25}, ["ev-aaaaaa"])
+    assert inline["calculation_id"] == "calc-f8e1b148fa8fb0d8" and inline["inputs_resolved"] == {}
+    assert inline["output"]["value"] == 100.0 and inline["output"]["details"]["n"] == 25
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    rows = [{"date": f"2025-01-{i:02d}", "open": i + 1, "close": i + 1, "high": i + 2, "low": i, "volume": 1000}
+            for i in range(1, 26)]
+    (raw / "prices.json").write_text(json.dumps({"rows": rows}, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+    columns = {n: n for n in ("date", "open", "close", "high", "low", "volume")}
+    args = {"klines": {"history_json": {"raw_ref": "raw/prices.json", "rows_path": "rows", "columns": columns}}}
+    out = cli.run("technical_indicators", args, ["ev-aaaaaa"], run_dir=str(tmp_path))
+    assert out["calculation_id"] == "calc-de118fdca436dd9d"
+    assert out["inputs_resolved"] == {"klines": {"raw_ref": "raw/prices.json",
+        "sha256": "7fdf93a554a5bc235ef03b1f1fd2608dd57b44e016b763fe897666b854e63d92", "rows_path": "rows",
+        "columns": columns, "where": {}, "rows_total": 25, "rows_used": 25}}
+    assert out["output"]["status"] == "not_meaningful" and out["output"]["details"] == {"points": 25}

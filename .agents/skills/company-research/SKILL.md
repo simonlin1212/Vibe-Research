@@ -23,7 +23,7 @@ description: A 股 / 港股 / 美股个股研究六阶段 SOP(profile → financ
 | profile | 公司是谁、上市状态、市值、报价是否可用 | ★ fetch_profile ★ fetch_quote ★ fetch_trade_calendar(读其结果) | — | 名称 / 市场 / 上市状态齐;报价通过 §2 依赖矩阵的 stale 判定(非盘前的 is_stale=true 不通过;盘前且日期吻合可按昨收继续);不可替代性标签 `tech_moat / capacity_moat / both / 待补`(Phase 0 通常为 待补,须明示) |
 | financials | 近 8–12 报告期的营收 / 归母 / 扣非(累计值)→ 单季、TTM | ★ fetch_financials | `quarterize`(对 revenue_cum / net_profit_parent_cum / net_profit_deducted_cum 各跑一次,unit=元, money=true)→ `latest_quarter`(扣非,unit=元, money=true)→ `ttm_sum`(归母与扣非各一次,money=true,作 ttm_yoy 与 TTM PE 交叉验证的中间量)→ `ttm_yoy`(**主用归母净利润**,money=true,与一致预期 EPS 同口径;扣非口径并列作交叉)→ `qoq`(最新单季扣非,money=true,仅作拐点信号);EPS 序列(元/股)用 money=false | 最新报告期有扣非净利润;单季序列 ≥ 8 期;每个数带报告期与单位;每次拆分 / 求和都有 calculation_id |
 | estimates | 一致预期 EPS(FY T / T+1 / T+2)+ 机构数 + 区间 | ★ fetch_estimates | `forward_cagr(eps_t = FY T 均值, eps_t_plus_n = FY T+2 均值, years=2)`;`consensus_dispersion(min, mean, max)` 对 FY T+2 | 机构数 ≥ 3(否则标"一致预期不可靠"并继续);min / max 必须一起报;走东财逐篇备源时只能叫"逐篇预测",不得冒充一致预期,且不得进 forward_cagr |
-| valuation | 标准产出列 | ★ fetch_quote(总市值、现价)○ fetch_pe_history(分位) | `pe_deducted_annualized(总市值 evidence 的 value+unit, 最新单季扣非 value+unit;单位原样传入,由 calc 归一)`;`forward_pe(现价, FY T 均值 EPS)`;`pe_ttm_from_parts`(与数据源 pe_ttm 交叉);`percentile_rank(history={"history_csv": {"raw_ref": <PE 历史 raw>, "column": "peTTM", "where": {"tradestatus": "1"}}}, current = pe_ttm)`;`peg(扣非×4 PE, 前瞻 CAGR)`;`pe_digestion_scenarios(扣非×4 PE, 前瞻 CAGR)`(四个锚 30 / 25 / 22 / 18 各算);`forward_vs_ttm_judgement(前瞻 CAGR, 归母 TTM 同比)` | 标准产出列每一格要么有 calculation_id,要么写"未获取:原因";无意义域如实 not_meaningful;季节性提示(淡季单季×4 会高估 PE)写入推断段;PE 消化年数只基于当前 PE 与前瞻 CAGR,必须标注"CAGR 为预测";本产品不输出价格锚(红线) |
+| valuation | 标准产出列 | ★ fetch_quote(总市值、现价)○ fetch_pe_history(分位) | `pe_deducted_annualized(总市值 evidence 的 value+unit, 最新单季扣非 value+unit;单位原样传入,由 calc 归一)`;`forward_pe(现价, FY T 均值 EPS)`;`pe_ttm_from_parts`(与数据源 pe_ttm 交叉);`percentile_rank(history={"history_csv": {"raw_ref": <PE 历史 raw>, "column": "peTTM", "where": {"tradestatus": "1"}, "date_column": "date", "include_latest": true}}, current = fetch_pe_history.pe_ttm_latest)`;`peg(扣非×4 PE, 前瞻 CAGR)`;`pe_digestion_scenarios(扣非×4 PE, 前瞻 CAGR)`(四个锚 30 / 25 / 22 / 18 各算);`forward_vs_ttm_judgement(前瞻 CAGR, 归母 TTM 同比)` | 标准产出列每一格要么有 calculation_id,要么写"未获取:原因";无意义域如实 not_meaningful;季节性提示(淡季单季×4 会高估 PE)写入推断段;PE 消化年数只基于当前 PE 与前瞻 CAGR,必须标注"CAGR 为预测";本产品不输出价格锚(红线) |
 | risk | 反证与裁决点 | ○ fetch_announcements ○ fetch_kline | — | 每个强结论至少一条反证;前瞻 vs TTM 判读已给出并解释;一致预期分歧已报;数据源冲突逐条列出;数据缺口列出;至少三个裁决点(什么数据出来会推翻 + 下一个公开数据时点) |
 | report | 按契约写 report.md | — | — | 结构 = 结论摘要 / 事实 / 推断 / 估值 / 风险与反证 / 裁决点 / 数据缺口;原始事实标 evidence id、派生数字标 calculation id;无任何投资动作建议;状态如实 |
 
@@ -43,7 +43,7 @@ description: A 股 / 港股 / 美股个股研究六阶段 SOP(profile → financ
 | fetch_quote `is_stale=unknown`(备源缺昨收 / 成交额) | 二次验证:`quote_date` == `reference_quote_day` 且 `fetch_kline` 最新一根 K 线日期 == `reference_quote_day` 且该根成交量 > 0 → 按正常报价继续(events 记二次验证);否则按 `is_stale=true`(非盘前)处理 |
 | fetch_financials 缺扣非(走了利润表备源) | 扣非×4 PE / PEG / 消化年数 skipped,写"未获取:扣非缺失";归母 TTM 同比仍算;报告 incomplete |
 | fetch_estimates 失败或只有逐篇预测 | forward_cagr / forward_pe / PEG / 消化年数 / 判读 skipped;报告 incomplete |
-| fetch_pe_history 失败或北交所 | 分位列写"未获取:原因";**不影响报告状态**(参考列) |
+| fetch_pe_history 失败或北交所 | 分位列写"未获取:原因",记录 gaps;必需计算缺口按当前阶段规则降为 incomplete,不承诺报告仍为 complete |
 | fetch_announcements / fetch_kline 失败 | 风险阶段少一类线索,写入数据缺口;不影响状态 |
 
 规则:上游关键输入缺失时,下游**不调用**对应 calc、不用旧值或记忆补;只生成结构化缺口。脚本退出码 2(partial)要读 `extra.degraded` 决定是否算"缺失"。
@@ -96,6 +96,7 @@ description: A 股 / 港股 / 美股个股研究六阶段 SOP(profile → financ
 - 不给建仓 / 加减仓 / 目标价 / 止损位 / 价格锚;用户要求也不给,说明边界后继续给数据与裁决点。
 - 不凭记忆补任何数字;不把单篇研报预测当一致预期;不用单季同比或环比当增速分母。
 
+新 PE 分位两条输入证据必须为本轮同一历史源/CSV/证券/市场的 points 与末日 pe_ttm_latest;同时传两条 evidence id,不以腾讯或其他报价 PE 兜底。current 必须为实际所选末日值(含有限0/负),不回退前一正值;绑定/序列/重放失败如实写 gaps。公式包含末日,跨日同值不删除;至少20个有效正样本不代表官方日历或 PIT 已核验。旧报告与跨源披露原样保留,新合同重验旧缺项回执不放行。
 
 ## 6. Phase 1 扩展数据使用规则(M2,2026-08-22)
 
@@ -130,7 +131,7 @@ description: A 股 / 港股 / 美股个股研究六阶段 SOP(profile → financ
 | profile | ★ global_quote_ref(报价 + 基准指数的参考交易日)★ em_global_profile(公司资料) | — | **先核对公司身份**:两个来源的公司名一致才算核实(编排器独立比对);对不上或缺一边 → gaps operation="identity_check"。参考交易日取基准指数(港股恒生指数、美股标普 500)的报价日,港美股没有可查的假期日历 |
 | financials | ★ global_financials_pit(编排器已按「公告日 ≤ 研究日」筛过) | `ttm_from_ytd`(营收、归母各一次)、`ttm_yoy_from_ytd`(归母);money=true,unit 照抄证据 | 期间写「起始日..截止日」,财年不一定按自然年(苹果 FY 截止 9 月);**累计值逐项照抄证据,end_period 必须是本次取到的最新一期**(编排器逐项核对);不披露扣非,扣非系列不做;单季环比本版不算 |
 | estimates | ★ yahoo_consensus | `forward_cagr(FY T, FY T+1, years=1)`;`consensus_dispersion` 看 T+1 | 源只给 T 与 T+1 两年;T = extra.current_fy(财年,不是自然年),缺了不拿别的年顶替;ADR 比例本版不核对,summary 写明 |
-| valuation | global_quote_ref ○ fx_rates ○ baidu_pe_history_3y | `forward_pe`(带 price_unit / eps_unit)、`pe_ttm_from_parts`(用 ttm_from_ytd 的结果)、`percentile_rank`(百度序列,列 pe_ttm,where {})、`peg` / `pe_digestion_scenarios`(PE 用 PE TTM)、`forward_vs_ttm_judgement` | **币种**:市值 / 股价是上市地币种,利润 / EPS 是报告币种(港股、中概常以人民币列报);不同就传 fx_rate + fx_unit,只能照抄 fx_rates 证据;相同不传。标准产出列扣非一格写「未获取:港美股不披露扣非」,环比一格写「未获取:港美股本版不算单季环比」 |
+| valuation | global_quote_ref ○ fx_rates ○ baidu_pe_history_3y | `forward_pe`(带 price_unit / eps_unit)、`pe_ttm_from_parts`(用 ttm_from_ytd 的结果)、`percentile_rank(history={"history_csv":{"raw_ref":<百度 CSV>,"column":"pe_ttm","where":{},"date_column":"date","include_latest":true}},current=pe_ttm_latest)`、`peg` / `pe_digestion_scenarios`(PE 用 PE TTM)、`forward_vs_ttm_judgement` | **币种**:市值 / 股价是上市地币种,利润 / EPS 是报告币种(港股、中概常以人民币列报);不同就传 fx_rate + fx_unit,只能照抄 fx_rates 证据;相同不传。标准产出列扣非一格写「未获取:港美股不披露扣非」,环比一格写「未获取:港美股本版不算单季环比」 |
 | risk | 扩展数据(K 线 / 机构持仓 / 资金流 / 空头成交 / 港股通持股)只报数 | — | 港美股公告与新闻本版没接入,不凭记忆补事件 |
 | report | — | — | 结论摘要第一句写身份(中文名 / 英文名 / 代码 / 报价币种 / 报告币种);金额带币种,派生数字照抄 display(如「1124.80 亿美元」) |
 
