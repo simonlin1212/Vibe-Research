@@ -10,12 +10,11 @@ import { hydrateWatch } from "./verticals/finance/lib/watchlist";
 /**
  * **组装根**:唯一一处把垂类接进外壳的地方。
  *
- * 🔴 界面整套来自开源版 Vibe-Research(2026-08-20 `ab4ffa0`),原样搬入
- *    `src/verticals/finance/` —— 版式、导航、页面结构一律以那边为准,不再自己发挥。
- *    换个垂类 = 换这一行 import。
- * 🔴 **只有数据与密钥这一层改写**:上游把用户的 API key 存在浏览器 localStorage、
- *    每个请求带着走;我们的密钥只在后端环境变量里。改写集中在
- *    `verticals/finance/lib/{api,llm,agents,notes,watchlist}.ts` 与「接入 AI」页,其余一律照搬。
+ * 🔴 界面以开源版 Vibe-Research(2026-08-20 `ab4ffa0`)为起点，
+ *    当前路由、页面与接入逻辑在 `src/verticals/finance/` 维护。
+ * 🔴 页面将用户保存的模型配置（包括填写的 API key）写入当前浏览器的 localStorage，
+ *    随相关请求传给后端。存取逻辑见 `verticals/finance/lib/llmStore.ts`。
+ *    模型 API key 与本机服务的访问 token 是不同的凭据。
  */
 
 document.title = "Vibe Research";
