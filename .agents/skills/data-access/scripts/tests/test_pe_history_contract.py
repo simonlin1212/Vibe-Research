@@ -56,7 +56,7 @@ def invoke(monkeypatch, capsys, tmp_path, rows, sdk_fields=FIELDS):
 
 
 def read_rows(root, ref):
-    with (root / ref).open(newline="") as stream:
+    with (root / ref).open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream))
 
 
@@ -143,7 +143,7 @@ def test_c21_preserves_csv_field_boundaries_and_calc_rejects_invalid_pe(monkeypa
             "where": {"tradestatus": "1"}, "date_column": "date", "include_latest": True}}, "current": 10}
     cli = Path(__file__).resolve().parents[5] / "calc/cli.py"
     checked = subprocess.run([sys.executable, str(cli), "percentile_rank", "--args", json.dumps(args),
-                              "--run-dir", str(tmp_path), "--evidence", "ev-aaaaaa"], capture_output=True, text=True)
+                              "--run-dir", str(tmp_path), "--evidence", "ev-aaaaaa"], capture_output=True, encoding="utf-8")
     assert checked.returncode == 3, checked.stdout + checked.stderr
     receipt = json.loads(checked.stdout)
     assert receipt["output"]["status"] == "error"
@@ -205,17 +205,70 @@ def test_c21_extra_bounds_cover_normalized_csv_when_both_edges_are_suspended(mon
     assert evidence["pe_ttm_traded_history_points"]["period"] == "2026-10-09..2026-10-09"
 
 
-@pytest.mark.parametrize("omission", ["column", "last_cell"])
-def test_c21_late_metadata_failure_retains_original_without_consumable_evidence(monkeypatch, capsys, tmp_path, omission):
-    fields = FIELDS[:-1] if omission == "column" else FIELDS
-    rows = [row("2026-10-08"), row("2026-10-09")]
-    if omission == "column":
+@pytest.mark.parametrize("fault", ["column", "last_cell", "provenance"])
+@pytest.mark.parametrize("pe", ["12", "", None, "  "])
+def test_c21_late_metadata_failure_retains_original_without_consumable_evidence(monkeypatch, capsys, tmp_path, fault, pe):
+    fields = FIELDS[:-1] if fault == "column" else FIELDS
+    rows = [row("2026-10-08"), row("2026-10-09", pe)]
+    if fault == "column":
         rows = [values[:-1] for values in rows]
-    else:
+    elif fault == "last_cell":
         rows[-1].pop()
+    else:
+        def fail_versions(*names):
+            raise RuntimeError("metadata unavailable")
+
+        monkeypatch.setattr(fetch_pe_history, "lib_versions", fail_versions)
     result, code = invoke(monkeypatch, capsys, tmp_path, rows, fields)
     assert (code, result["status"], result["evidence"]) == (3, "failed", [])
     assert result["errors"]
-    with (tmp_path / result["extra"]["original_raw_ref"]).open(newline="") as stream:
-        assert list(csv.reader(stream)) == [fields, *rows]
-    assert json.loads((tmp_path / "fetch/fetch_pe_history.json").read_text()) == result
+    assert "degraded" not in result["extra"]
+    expected = [] if pe and pe.strip() else [{"field": "pe_ttm_latest", "period": "2026-10-09"}]
+    assert result["missing"] == expected
+    with (tmp_path / result["extra"]["original_raw_ref"]).open(encoding="utf-8", newline="") as stream:
+        expected_rows = [["" if v is None else v for v in r] for r in rows]
+        assert list(csv.reader(stream)) == [fields, *expected_rows]
+    assert json.loads((tmp_path / "fetch/fetch_pe_history.json").read_text(encoding="utf-8")) == result
+
+
+@pytest.mark.parametrize("pe", [None, "", "  "])
+def test_blank_pe_with_close_explains_latest_traded_day(monkeypatch, capsys, tmp_path, pe):
+    history = [row(f"2026-09-{i:02d}") for i in range(1, 29) if i % 7 not in (5, 6)]
+    assert len(history) == 20
+    rows = [row("2026-09-30", traded="0"), row("2026-09-29", pe), *history]
+    result, code = invoke(monkeypatch, capsys, tmp_path, rows)
+    assert (code, result["status"]) == (2, "partial")
+    fields = {e["field"]: e for e in result["evidence"]}
+    assert fields["pe_ttm_traded_history_points"]["value"] == 21
+    assert fields["close_unadjusted"]["period"] == "2026-09-29"
+    assert fields["close_unadjusted"]["value"] == 20
+    assert not result["errors"]
+    assert "pe_ttm_latest" not in fields
+    gap, = result["missing"]
+    assert (gap["field"], gap["period"]) == ("pe_ttm_latest", "2026-09-29")
+    assert "baostock 已返回 2026-09-29 的收盘价" in gap["reason"]
+    assert "PE 暂缺" in gap["reason"] and "可能" in gap["reason"]
+    assert result["extra"]["degraded"] == gap["reason"]
+    assert json.loads((tmp_path / "fetch/fetch_pe_history.json").read_text(encoding="utf-8")) == result
+
+
+@pytest.mark.parametrize("pe,close", [("bad", "20"), ("inf", "20"), ("--", "20"), ("", ""),
+                                     ("", "NaN"), ("", "0"), ("", "-2"), ("", True)])
+def test_pe_hint_needs_empty_cell_and_valid_close(monkeypatch, capsys, tmp_path, pe, close):
+    latest = row("2026-10-09", pe)
+    latest[2] = close
+    result, code = invoke(monkeypatch, capsys, tmp_path, [row("2026-10-08"), latest])
+    assert (code, result["status"]) == (2, "partial")
+    assert {"field": "pe_ttm_latest", "period": "2026-10-09"} in result["missing"]
+    assert "degraded" not in result["extra"]
+
+
+def test_missing_pb_alone_does_not_hide_latest_pe(monkeypatch, capsys, tmp_path):
+    latest = row("2026-10-09", "12")
+    latest[FIELDS.index("pbMRQ")] = ""
+    result, code = invoke(monkeypatch, capsys, tmp_path, [row("2026-10-08"), latest])
+    assert (code, result["status"]) == (2, "partial")
+    assert result["missing"] == [{"field": "pb_mrq_latest", "period": "2026-10-09"}]
+    assert "degraded" not in result["extra"]
+    pe = next(e for e in result["evidence"] if e["field"] == "pe_ttm_latest")
+    assert (pe["value"], pe["period"]) == (12, "2026-10-09")
