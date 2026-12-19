@@ -167,6 +167,8 @@ test("本周对比周报:近 7 天、已结束、正式研究、同一对象同�
     item({ run_id: "a-old", started_at: "2026-09-20T09:00:00+08:00" }),            // 超过 7 天
     item({ run_id: "a-run", started_at: "2026-10-09T09:00:00+08:00", finished_at: null, status: "running" }), // 还在跑
     item({ run_id: "a-test", test_scenario: true }),                               // 测试运行
+    item({ run_id: "a-bad-start", started_at: "invalid" }),
+    item({ run_id: "a-bad-finish", finished_at: "invalid" }),
     item({ run_id: "h1", symbol: "00700", market: "HK", name: "腾讯控股", started_at: "2026-10-09T08:00:00+08:00" }),
     item({ run_id: "h2", symbol: "00700", market: "HK", name: "腾讯控股", started_at: "2026-10-09T10:00:00+08:00" }),
     item({ run_id: "u1", symbol: "00700", market: "US", started_at: "2026-10-09T10:00:00+08:00" }), // 同代码不同市场不是一组
@@ -179,6 +181,60 @@ test("本周对比周报:近 7 天、已结束、正式研究、同一对象同�
   assert.deepEqual(weeklyGroups([item({ run_id: "a1" }), item({ run_id: "a2", started_at: null })], NOW), [], "开始时间读不到的不算本周");
 });
 
+const instantRun = (at: string) => ({ started_at: at, finished_at: at, duration_s: 0, agent_s: 0 });
+
+// 两端分别取当地偏移量，跨夏令时的同一窗口两端可能不同。
+const localDay = (iso: string) => {
+  const date = new Date(iso);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+};
+
+// 固定绝对时刻：普通窗口及两次夏令时切换都恰为 168 小时；三种 TZ 进程应选出相同集合。
+for (const { label, from, now } of [
+  { label: "普通窗口", from: "2026-10-02T04:00:00.000Z", now: "2026-10-09T04:00:00.000Z" },
+  { label: "跨春季夏令时", from: "2026-03-05T07:30:00.000Z", now: "2026-03-12T07:30:00.000Z" },
+  { label: "跨秋季夏令时", from: "2026-10-29T07:30:00.000Z", now: "2026-11-05T07:30:00.000Z" },
+]) {
+  test(`本周对比周报:${label}按绝对时刻筛选,含两端并排除前后 1ms`, () => {
+    const end = Date.parse(now);
+    const before = new Date(Date.parse(from) - 1).toISOString();
+    const after = new Date(end + 1).toISOString();
+    const rows = [
+      item({ run_id: "before", started_at: before, finished_at: now }),
+      item({ run_id: "from", started_at: from, finished_at: now }),
+      item({ run_id: "now", started_at: now, finished_at: now }),
+      item({ run_id: "after", started_at: after, finished_at: after }),
+    ];
+    assert.deepEqual(weeklyGroups(rows, end), [{ run_id: "now", label: "贵州茅台（600519）", count: 2 }]);
+    const out = weeklyCompareMarkdown([{ label: "窗口", res: { run_id: "now", omitted: 0, runs: [
+      run({ run_id: "from", ...instantRun(from) }), codex({ run_id: "now", ...instantRun(now) }),
+      run({ run_id: "before", ...instantRun(before), engine: { provider: "api", version: null, model: "outside-before" } }),
+      run({ run_id: "after", ...instantRun(after), engine: { provider: "api", version: null, model: "outside-after" } }),
+    ] } }], end, st);
+    assert.ok(out);
+    assert.equal(out.count, 1);
+    const range = `${localDay(from)} 至 ${localDay(now)}`;
+    assert.equal(out.title, `本周各家 Agent 研究对比（${range}）`);
+    assert.ok(out.markdown.includes(`近 7 天（${range}）`));
+    assert.ok(out.markdown.includes("| 研究过程 | Claude Code | Codex 订阅（这次） |"));
+    assert.doesNotMatch(out.markdown, /outside-before|outside-after/);
+  });
+}
+
+test("本周对比周报:标题和正文日期按浏览器本地日历显示", () => {
+  // 本地零点附近与午夜前各一例，避免固定 UTC/固定偏移的实现碰巧给出同一天。
+  for (const hour of [0, 23]) {
+    const localNow = new Date(2026, 0, 9, hour, 30).getTime();
+    const at = new Date(localNow).toISOString();
+    const out = weeklyCompareMarkdown([{ label: "本地日期", res: { run_id: "cc-1", omitted: 0,
+      runs: [run(instantRun(at)), codex(instantRun(at))],
+    } }], localNow, st);
+    assert.ok(out);
+    assert.equal(out.title, "本周各家 Agent 研究对比（2026-01-02 至 2026-01-09）");
+    assert.ok(out.markdown.includes("近 7 天（2026-01-02 至 2026-01-09）"));
+  }
+});
+
 test("本周对比周报:每只只留本周的几次、至少两家不同 Agent;一只都没有不存空周报;超限和出错都写明", () => {
   const thisWeek = { run_id: "cc-1", omitted: 0, runs: [run(), codex({ started_at: "2026-10-06T10:00:00+08:00" }), run({ run_id: "cc-old", started_at: "2026-09-01T10:00:00+08:00" })] };
   const sameAgent = { run_id: "cc-9", omitted: 0, runs: [run({ run_id: "cc-9" }), run({ run_id: "cc-8" })] };
@@ -186,7 +242,6 @@ test("本周对比周报:每只只留本周的几次、至少两家不同 Agent;
     { skipped: 2, failed: ["腾讯控股（00700）（没有可读的运行清单）"] });
   assert.ok(out);
   assert.equal(out.count, 1, "同一家 Agent 跑两次的不算各家对比");
-  assert.equal(out.title, "本周各家 Agent 研究对比（2026-10-02 至 2026-10-09）");
   assert.ok(out.markdown.includes("## 贵州茅台（600519）") && !out.markdown.includes("平安银行"));
   assert.ok(!out.markdown.includes("cc-old") && !out.markdown.includes("2026-09-01"), "本周以前的那次不列");
   assert.ok(out.markdown.includes("| 研究过程 | Claude Code（这次） | Codex 订阅 |"));
