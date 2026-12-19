@@ -5,6 +5,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { atomicWrite } from "../src/fsutil.ts";
 
 // Minimal fixture environments still need Windows' OS/profile bootstrap values.
 // Do not inherit API keys, OAuth tokens or model-provider configuration.
@@ -28,8 +29,11 @@ import {
 function fixtureConfig(env: NodeJS.ProcessEnv): void {
   const bin = env.CLAUDE_BIN ?? env.CODEBUDDY_BIN ?? env.CODEX_BIN;
   if (!bin || !path.resolve(bin).startsWith(path.resolve(os.tmpdir()) + path.sep)) return;
-  fs.writeFileSync(path.join(path.dirname(bin), "fixture-flags.json"), JSON.stringify(
-    Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("FAKE_")))));
+  const flags = path.join(path.dirname(bin), "fixture-flags.json");
+  const data = JSON.stringify(Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("FAKE_"))));
+  // 并发探针共用同一份配置，避免在读者打开文件时重复替换。更新时也不原地截断。
+  if (fs.existsSync(flags) && fs.readFileSync(flags, "utf8") === data) return;
+  atomicWrite(flags, data);
 }
 const probeClaude: typeof realProbeClaude = env => { fixtureConfig(env ?? process.env); return realProbeClaude(env); };
 const probeCodeBuddy: typeof realProbeCodeBuddy = env => { fixtureConfig(env ?? process.env); return realProbeCodeBuddy(env); };
@@ -519,6 +523,25 @@ process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({re
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
+});
+
+test("并发探针复用相同的模拟配置，配置变化时清除旧标志", (t) => {
+  const { dir, bin } = fakeClaude();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const flags = path.join(dir, "fixture-flags.json");
+  const env = { CLAUDE_BIN: bin, FAKE_OLD_HELP: "1" };
+  fixtureConfig(env);
+  // 固定旧时间，避免文件系统时间精度掩盖同内容重写。
+  fs.utimesSync(flags, 1, 1);
+  const before = fs.statSync(flags).mtimeMs;
+  const reader = fs.openSync(flags, "r");
+  try {
+    fixtureConfig(env);
+    assert.equal(fs.statSync(flags).mtimeMs, before);
+    assert.deepEqual(JSON.parse(fs.readFileSync(reader, "utf8")), { FAKE_OLD_HELP: "1" });
+  } finally { fs.closeSync(reader); }
+  fixtureConfig({ CLAUDE_BIN: bin });
+  assert.deepEqual(JSON.parse(fs.readFileSync(flags, "utf8")), {});
 });
 
 test("参数无效或同步启动失败都不占住并发槽位:失败多次后仍能同时跑满 4 个,第 5 个才被拒", { skip: process.platform === "win32" }, async () => {
