@@ -30,6 +30,28 @@ function fakeRepo(): string {
   return repo;
 }
 
+test("A 股估值按 PE 取数状态区分失败与末值缺口", () => {
+  const cfg = makeConfig({ symbol: "300750", market: "SZ", repoRoot: REPO, runId: "pe-gap" });
+  for (const status of ["failed", "error", "timeout", "partial", "ok"] as const) {
+    const ledger = { fetch_pe_history: {
+      script: "fetch_pe_history", status, stage: "valuation", argv: [], duration_ms: 0,
+      exit_code: status === "partial" ? 2 : status === "ok" ? 0 : status === "failed" ? 3 : null,
+      file: "fetch/fetch_pe_history.json", sha256: null, raw_files: {}, started_at: "", finished_at: "",
+    } };
+    const prompt = buildStagePrompt("valuation", cfg, { attempt: 0, ledger });
+    // 输出 schema 列出全部合法原因码，只检查模型收到的估值操作指令。
+    const valuation = prompt.split("【阶段 valuation】")[1]!.split("RUN/stages/valuation.json")[0]!;
+    assert.equal(valuation.includes("source_partial"), status === "partial", status);
+    assert.equal(valuation.includes("source_failed"), ["failed", "error", "timeout"].includes(status), status);
+    if (status === "partial") {
+      assert.ok(valuation.includes("status=partial") && valuation.includes("missing") && valuation.includes("pe_ttm_latest"));
+      assert.ok(valuation.includes("percentile_rank") && valuation.includes("未获取"));
+    } else if (status !== "ok") {
+      assert.ok(valuation.includes("not_supported_market"));
+    }
+  }
+});
+
 test("每个阶段的提示词都带上真仓库的研究宪法与本阶段手册(去掉 frontmatter),而且排在施工单之前", () => {
   const constitution = fs.readFileSync(path.join(REPO, CONSTITUTION_REL), "utf8");
   const firstRule = constitution.split("\n").find((l) => l.startsWith("1. ⛔"));

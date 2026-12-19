@@ -118,7 +118,16 @@ function schemaText(stage: Stage): string {
   return JSON.stringify(stageOutputSchema(stage));
 }
 
-const STAGE_BODY: Record<Stage, (cfg: RunConfig) => string> = {
+function peHistoryGapNote(ledger?: Ledger): string {
+  const status = ledger?.fetch_pe_history?.status;
+  const failed = "取数失败时，percentile_rank 写 gaps，北交所不支持时用 not_supported_market，其他失败用 source_failed。";
+  const partial = "仅当 status=partial 且 missing 含 pe_ttm_latest 时，分位列保持「未获取」，percentile_rank 写 gaps(reason_code source_partial)。detail 写明缺口日期和已有的 reason，保留「可能」的措辞，无提示时不推断原因。";
+  if (status === "ok") return "";
+  if (status === "partial") return partial;
+  return status ? failed : failed + partial;
+}
+
+const STAGE_BODY: Record<Stage, (cfg: RunConfig, ledger?: Ledger) => string> = {
   profile: (cfg) => `【阶段 profile】
 - 读 RUN/fetch/fetch_profile.json、fetch_quote.json(extra.is_stale / quote_date)、fetch_trade_calendar.json(extra.session_phase / reference_quote_day / last_trading_day)。
 - quote_decision 按 company-research SKILL.md §2 依赖矩阵:normal(quote_date == reference_quote_day 且 is_stale=false)/ pre_open(session_phase == pre_open 且 quote_date ∈ {reference_quote_day, last_trading_day};此时 is_stale=true 视为盘前正常)/ stale(quote_date < reference_quote_day;或非盘前的 is_stale=true;或未来日期异常)/ unknown_unverified(is_stale=unknown 且无法二次验证，或 fetch_quote 缺失/失败)。编排器会独立推导并比对；没有行情证据不能写 normal。
@@ -139,9 +148,8 @@ const STAGE_BODY: Record<Stage, (cfg: RunConfig) => string> = {
 - 若走了东财逐篇备源(field eps_forecast_single_report)→ 不得当一致预期用、不得进 forward_cagr,写 gaps(reason_code source_partial);机构数 < 3 写进 summary。
 - 写 RUN/stages/estimates.json,schema:${schemaText("estimates")}`,
 
-  valuation: (cfg) => `【阶段 valuation】
-- 读 RUN/fetch/fetch_pe_history.json(可选;失败或北交所 → percentile_rank 写 gaps,reason_code source_failed / not_supported_market)。
-- 若 pe_ttm_latest 在 missing 中，分位列保持「未获取」，percentile_rank 写 gaps(reason_code source_partial)。detail 写明缺口日期和已有的 reason，提示数据源可能稍后补齐时保留「可能」，无提示时不推断原因。
+  valuation: (cfg, ledger) => `【阶段 valuation】
+- 读 RUN/fetch/fetch_pe_history.json(可选)。${peHistoryGapNote(ledger)}
 - 用已有 evidence / calc 结果调用 calc(每个带 --evidence / --calc 引用):
   \`pe_deducted_annualized\`:--args '{"total_market_cap": <fetch_quote total_market_cap value>, "cap_unit": "<其 unit 原样>", "latest_quarter_deducted_profit": <latest_quarter value>, "profit_unit": "元"}' --evidence <total_market_cap ev> --calc <latest_quarter calc>;
   \`forward_pe\`:price = fetch_quote price,eps_forecast = FY T mean(--evidence 两条);
@@ -178,7 +186,7 @@ export function readRiskStageOutput(runDir: string): unknown {
 }
 
 export function buildStagePrompt(stage: Stage, cfg: RunConfig, ctx: PromptContext): string {
-  const body = (globalMarket(cfg.market) ? GLOBAL_STAGE_BODY : STAGE_BODY)[stage](cfg);
+  const body = globalMarket(cfg.market) ? GLOBAL_STAGE_BODY[stage](cfg) : STAGE_BODY[stage](cfg, ctx.ledger);
   const parts = [commonHeader(cfg, ctx.ledger), methodologyBlock(cfg, stage), body + optionalEndpointsNote(cfg, stage) + ((stage === "risk" || stage === "report") ? industryPromptBlock(cfg.runDir) + chokePromptBlock(cfg.runDir) + thermoHistoryPromptBlock(cfg.runDir) : "") + (stage === "report" ? extraSectionsPromptBlock(readRiskStageOutput(cfg.runDir)) : "")];
   if (cfg.taskObjective) {
     const focus = cfg.taskObjective.replace(/<<<TASK_(?:FOCUS_BEGIN|FOCUS_END)>>>/g, "<task-focus-marker-removed>");

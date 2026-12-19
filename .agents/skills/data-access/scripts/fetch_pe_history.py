@@ -93,21 +93,22 @@ def main() -> None:
             raise ValueError("序列内无正常交易日")
         last = traded[-1]
         d = last[idx["date"]]
+        blank_pe_gap = None
+        has_positive_close = False
         for f, col, unit, adj in (("pe_ttm_latest", "peTTM", "倍", "not_applicable"), ("pb_mrq_latest", "pbMRQ", "倍", "not_applicable"),
                                   ("close_unadjusted", "close", "元", "none")):
             col_index = idx.get(col)
-            v = to_float(last[col_index]) if col_index is not None and col_index < len(last) else None
+            present = col_index is not None and col_index < len(last)
+            cell = last[col_index] if present else None
+            v = to_float(cell)
             if v is None or not math.isfinite(v):
                 gap = {"field": f, "period": d}
-                if f == "pe_ttm_latest" and col_index is not None and col_index < len(last):
-                    raw_pe = last[col_index]
-                    close_index = idx.get("close")
-                    close = to_float(last[close_index]) if close_index is not None and close_index < len(last) else None
-                    if (raw_pe is None or (isinstance(raw_pe, str) and not raw_pe.strip())) and close is not None and close > 0:
-                        gap["reason"] = f"baostock 已返回 {d} 的收盘价，PE 暂缺，数据源可能稍后补齐。本次不计算 PE 历史分位。"
-                        res["extra"]["degraded"] = gap["reason"]
+                if f == "pe_ttm_latest" and present and (cell is None or (isinstance(cell, str) and not cell.strip())):
+                    blank_pe_gap = gap
                 res["missing"].append(gap)
                 continue
+            if f == "close_unadjusted":
+                has_positive_close = v > 0 and not isinstance(cell, bool)
             res["evidence"].append(evidence(script=SCRIPT, symbol=digits, market=market, field=f, value=v, unit=unit,
                                             period=d, source="baostock", endpoint=EP, raw_ref=raw["raw_ref"],
                                             adjustment=adj, note="extracted:SDK 行数据拼装"))
@@ -127,6 +128,12 @@ def main() -> None:
         res["evidence"] = []
         record_error(res, "baostock", EP, e)
         res["status"] = "failed"
+    else:
+        # 等原件、证据和元数据全部处理成功后，才解释末日缺口。
+        if res["status"] == "partial" and blank_pe_gap is not None and has_positive_close:
+            reason = f"baostock 已返回 {d} 的收盘价，PE 暂缺，数据源可能稍后补齐。本次不计算 PE 历史分位。"
+            blank_pe_gap["reason"] = reason
+            res["extra"]["degraded"] = reason
     finish(res, args.out_dir)
 
 
