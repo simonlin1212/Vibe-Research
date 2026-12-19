@@ -340,3 +340,44 @@ test("B01-R2 T03/T19:美股与港股序列末值联合绑定；旧报告披露�
     assert.deepEqual(reportPreludeLines(evidence as never, [legacy] as never), before);
   }
 });
+
+test("港美股最新累计期缺金额时不接受旧期的近四季合计或同比", () => {
+  for (const region of ["US", "HK"]) {
+    const history = NP.slice(0, -1);
+    const stale = ttm({ end_period: P.fy25 }, history);
+    const yoy = { ...stale, function: "ttm_yoy_from_ytd", calculation_id: "calc-yoy0000000000001" };
+    const latest = ttm();
+    const check = (rows: Ev[], records: Rec[], period: string) => {
+      const pit = { status: "partial", extra: { latest_cum_period: period } };
+      const run = view(rows, records, { global_financials_pit: pit }, region);
+      const output = so("financials", records.map(r => r.calculation_id));
+      return FINANCE_STAGE_VALIDATORS.financials?.({ stage: "financials", run, output }) ?? [];
+    };
+    assert.equal(check(history, [stale, yoy], P.q1fy26).length, 2);
+    assert.deepEqual(check(NP, [latest], P.q1fy26), []);
+    assert.deepEqual(check(history, [stale], P.fy25), []);
+  }
+});
+
+test("港美股报告不能直接或间接引用旧期近四季草稿，未引用的草稿不影响交付", () => {
+  const stale = ttm({ end_period: P.fy25 }, NP.slice(0, -1), "calc-abcdef1234567890");
+  const pit = { status: "partial", extra: { latest_cum_period: P.q1fy26 } };
+  const pe = calc("calc-abcdef1234567891", "pe_ttm_from_parts", {}, [], [stale.calculation_id]);
+  const run = view(NP.slice(0, -1), [stale, pe], { global_financials_pit: pit });
+  const output = so("report", []);
+  const errors = () => FINANCE_STAGE_VALIDATORS.report({ stage: "report", run, output }).join("\n");
+  run.report = "最新期归母净利润缺失";
+  assert.doesNotMatch(errors(), /最新累计期/);
+  run.report = `近四季归母净利润 (${stale.calculation_id})`;
+  assert.match(errors(), /最新累计期/);
+  run.report = `市盈率 (${pe.calculation_id})`;
+  assert.match(errors(), /最新累计期/);
+  for (const inputs_refs of [{}, [null], [{ ref_type: "calculation", ref_id: pe.calculation_id }]]) {
+    // 契约错误交给通用校验报告，引用链检查遇到坏引用或循环时不能抛错或卡住。
+    Object.assign(pe, { inputs_refs });
+    assert.doesNotThrow(errors);
+  }
+  for (const calculation_ids of [null, undefined]) {
+    assert.doesNotThrow(() => FINANCE_STAGE_VALIDATORS.financials({ stage: "financials", run, output: { calculation_ids } }));
+  }
+});
