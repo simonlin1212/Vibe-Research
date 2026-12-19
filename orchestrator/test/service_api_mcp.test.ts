@@ -12,6 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { createApiServer, resolveToken, isLoopbackHost } from "../src/api.ts";
 import { ServiceError, assertArgs, chatSend, debateStart, fetchEndpoint, guidedToolTurn, ingestFiles, ledgerList, ledgerSnapshot, ledgerUpsert, getEvidence, getReport, knowledgeRecall, listEndpoints, listRuns, listTools, runToolRequest, redact, researchEnv, researchRuntimeEnv, researchStatus, safePath, startResearch, translateHeadlines, type ServiceContext, displayUrl } from "../src/service.ts";
 import { writeJson } from "../src/fsutil.ts";
+import { readSnapshot, snapshotKey, writeSnapshot } from "../src/snapshot.ts";
 import { reserveResearch, readResearchControl, updateResearchControl } from "../src/research_control.ts";
 import { detectPython } from "../src/init.ts";
 import { addReport } from "../src/report_library.ts";
@@ -1427,4 +1428,33 @@ setInterval(()=>{},1000);
     if (oldBin === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = oldBin;
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("港美股财务金额校验更新后隔离旧快照，只有成功取数才写新键", async () => {
+  const ctx = fakeCtx();
+  try {
+    const endpoint = "global_financials_pit";
+    const miss = (e: unknown) => e instanceof ServiceError && e.code === "no_snapshot";
+    for (const symbol of ["AAPL", "00700"]) {
+      const meta = { endpoint, symbol };
+      const read = () => fetchEndpoint(ctx, { ...meta, consistency: { mode: "cache_only" } });
+      const old = snapshotKey(endpoint, symbol, {});
+      const original = writeSnapshot(ctx.dataRoot, old, meta, { envelope: { marker: "old" } }, () => true);
+      await assert.rejects(read(), miss);
+      const fresh = await fetchEndpoint(ctx, { ...meta, consistency: { mode: "fresh" } });
+      assert.equal(fresh.envelope.script, endpoint);
+      assert.equal((await read()).cached, true);
+      assert.equal(readSnapshot(ctx.dataRoot, snapshotKey(endpoint + "@2", symbol, {}))?.endpoint, endpoint);
+      assert.deepEqual(readSnapshot(ctx.dataRoot, old), original);
+    }
+    const control = { endpoint: "sec_filings", symbol: "AAPL" };
+    writeSnapshot(ctx.dataRoot, snapshotKey(control.endpoint, control.symbol, {}), control, { envelope: { marker: "control" } }, () => true);
+    assert.equal((await fetchEndpoint(ctx, { ...control, consistency: { mode: "cache_only" } })).envelope.marker, "control");
+
+    const script = path.join(ctx.repoRoot, ".agents", "skills", "data-access", "scripts", "fetch_endpoint.py");
+    fs.writeFileSync(script, 'import sys,json\nprint(json.dumps({"status":"partial","evidence":[{"value":1}]}))\nsys.exit(2)\n');
+    const partial = { endpoint, symbol: "MSFT" };
+    assert.equal((await fetchEndpoint(ctx, { ...partial, refresh: true })).exit_code, 2);
+    await assert.rejects(fetchEndpoint(ctx, { ...partial, consistency: { mode: "cache_only" } }), miss);
+  } finally { fs.rmSync(ctx.repoRoot, { recursive: true, force: true }); }
 });

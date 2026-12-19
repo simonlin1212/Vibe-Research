@@ -2227,6 +2227,7 @@
       "mapper_module": "mappers_global",
       "sample": "AAPL",
       "id": "global_financials_pit",
+      "cache_version": 2,
       "core": true,
       "title": "港美股关键财务(按公告日过滤;单季 / 年初至今累计 / 全年分清)",
       "layer": "G4 财务",

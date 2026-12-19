@@ -17,7 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Scenario, type Stage, makeConfig } from "../config.ts";
-import { complianceGate } from "../gate.ts";
+import { complianceGate, referencedIds } from "../gate.ts";
 import { readJsonIfExists, writeJson } from "../fsutil.ts";
 import { twNextDisclosure } from "./industry.ts";
 import { identityCheck } from "./identity.ts";
@@ -1316,9 +1316,10 @@ export function judgeGlobal(d: string, want: { symbol: string; market: "US" | "H
   const late = pitEv.filter((e) => !(String(e.as_of) <= asOf) || !(String(e.period).slice(-10) <= asOf));
   checks.push(ok("财务按公告日过滤:研究日 ≤ 运行日,每条公告日与期末 ≤ 研究日", pit?.status !== "failed" && /^\d{4}-\d{2}-\d{2}$/.test(asOf) && !!runDay && asOf <= runDay && pitEv.length > 0 && late.length === 0,
     `研究日 ${asOf || "无"} / 运行日 ${runDay || "无"} / ${pitEv.length} 条${late.length ? `,越界 ${late.slice(0, 3).map((e) => `${e.id}@${e.as_of}`).join(" ")}` : ""}`));
-  // 只看登记在 financials 的,以及估值按口径引用的(重试留下、没人用的草稿不算);被估值引用的必须登记(阶段 D 审查 P0)
+  // 只看登记在 financials 的,以及估值或报告引用的(重试留下、没人用的草稿不算);被引用的必须登记(阶段 D 审查 P0)
   const finIds = new Set(((readStage(d, "financials") ?? {}).calculation_ids as string[] | undefined) ?? []);
   const referenced = new Set(calcs.filter((c) => YTD_CONSUMERS.includes(c.function)).flatMap((c) => c.inputs_refs.filter((r) => r.ref_type === "calculation").map((r) => r.ref_id)));
+  for (const id of referencedIds(report).calculation) referenced.add(id);
   const ytd = calcs.filter((c) => (c.function === "ttm_from_ytd" || c.function === "ttm_yoy_from_ytd") && (finIds.has(c.calculation_id) || referenced.has(c.calculation_id)));
   const endOf = (p: unknown) => `${String(p).slice(-10)}|${String(p)}`;
   const ytdProblem = (c: (typeof calcs)[number]): string | null => {
@@ -1332,6 +1333,8 @@ export function judgeGlobal(d: string, want: { symbol: string; market: "US" | "H
     if (!Array.isArray(items) || !items.length) return "累计值列表为空";
     const off = (items as { period?: unknown; value?: unknown }[]).find((it) => !evs.some((e) => e.period === it?.period && numEq(e.value, it?.value)));
     if (off) return `累计值 ${String(off?.period)}=${String(off?.value)} 不等于所引证据`;
+    const announced = pit?.extra?.latest_cum_period;
+    if (typeof announced === "string" && announced && c.inputs?.end_period !== announced) return `截止期不是最新累计期 ${announced}`;
     const latest = pitEv.filter((e) => e.field === fields[0]).map((e) => e.period).sort((a, b) => endOf(a).localeCompare(endOf(b))).at(-1);
     if (c.inputs?.end_period !== latest) return `截止期 ${String(c.inputs?.end_period)} 不是取到的最新一期 ${String(latest)}`;
     return null;

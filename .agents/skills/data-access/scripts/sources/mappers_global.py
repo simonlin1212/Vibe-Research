@@ -844,26 +844,40 @@ def global_financials_pit_map(result: dict, ctx: dict) -> dict:
     if not rows:
         why = f"研究日 {r.get('as_of')} 之前没有已公告的财务数据" if r.get("fetched_rows") else "东财关键指标为空(代码无效 / 源不收录,如部分银行股)"
         return empty(why)
-    evs, missing, currencies = [], [], set()
-    specs = (("revenue", "revenue"), ("net_profit_parent", "net_profit_parent"), ("eps_basic", "eps_basic"))
+    evs, currencies = [], set()
+    missing: list[dict] = []
     for row in rows:
         code = row.get("currency")
         mu = _research_unit(code)
-        if not mu:
-            missing.append({"field": "revenue_cum", "period": row["period"], "reason": f"报告币种 {row.get('currency_raw')!r} 不认识,该期不出金额"})
-            continue
-        currencies.add(code)
+        if mu:
+            currencies.add(code)
         label = "全年" if row["kind"] == "ytd" and row["months"] == 12 else f"年初至今 {row['months']} 个月" if row["kind"] == "ytd" else "单季"
         note = (f"{row.get('date_type') or ''} {label};公告日 {row['notice_date']};报告币种 {code};"
                 "东财旧期公告日会被后续再次披露覆盖成更晚日期(按它过滤只会多丢不会多放),留下的值可能是重述后的口径")
         suffixes = (["cum"] if row["kind"] == "ytd" else []) + (["quarter"] if row["months"] == 3 else [])
-        for key, base in specs:
-            v = to_float(row.get(key))
-            if v is None:
+        for key in ("revenue", "net_profit_parent", "eps_basic"):
+            raw = row.get(key)
+            blank = raw is None or (isinstance(raw, str) and raw.strip() in ("", "-", "--"))
+            if key == "eps_basic" and blank:  # 每股收益选填；有值时也要判型
+                continue
+            try:
+                v = to_float(raw) if type(raw) in (int, float, str) else None
+            except OverflowError:
+                v = None
+            if v is None or not mu:
+                if blank:
+                    reason = "源字段为空"
+                elif isinstance(raw, bool):
+                    reason = "源字段为布尔值，不能作为金额"
+                elif v is None:
+                    reason = "源字段不是有效的有限数值"
+                else:
+                    reason = f"报告币种 {row.get('currency_raw')!r} 不认识,该期不出金额"
+                missing.extend({"field": f"{key}_{sfx}", "period": row["period"], "reason": reason} for sfx in suffixes)
                 continue
             unit = f"{mu}/股" if key == "eps_basic" else mu
             for sfx in suffixes:
-                evs.append(ev(ctx, f"{base}_{sfx}", v, unit, row["period"], currency=code, as_of=row["notice_date"], record_key=f"{row['code']}|{row['period']}", note=note))
+                evs.append(ev(ctx, f"{key}_{sfx}", v, unit, row["period"], currency=code, as_of=row["notice_date"], record_key=f"{row['code']}|{row['period']}", note=note))
     if not evs:
         return out([], missing=missing, status="failed", reason="没有可用的金额行")
     ytd = [x for x in rows if x["kind"] == "ytd"]

@@ -6,14 +6,52 @@
  * 换个垂类既拿不到自己该有的核验,Core 又会对不存在的阶段名空跑(全审 r4-P2)。
  * ⚠️ 纯净度词表**看不见**这类耦合(英文阶段名 + 英文字段名),所以它在"0 分"下藏了很久。
  */
+import { stageSlots } from "../config.ts";
+import { referencedIds } from "../gate.ts";
 import type { StageValidationContext } from "../plugin.ts";
-import type { RunView } from "../validator.ts";
+import type { RunView, Slot } from "../validator.ts";
 import { financeQuoteDecision } from "./quote_freshness.ts";
 import { identityCheck } from "./identity.ts";
 import { inferenceTierErrors } from "./inference_tiers.ts";
 import { reportPreludeErrors, reportPreludeLines } from "./report_prelude.ts";
 
 type SourceConflictEntry = { field?: string; period?: string; kind?: string; values?: { ref_id?: string }[] };
+
+/** 单字段最新证据可能早于最新公告的累计期。缺金额时留缺口，不能退到旧期计算。 */
+function validateYtdPeriods(ctx: StageValidationContext, ids: unknown): string[] {
+  const run = ctx.run as RunView;
+  if (!Array.isArray(ids)) return [];
+  if (run.region !== "US" && run.region !== "HK") return [];
+  const pit = run.fetch.global_financials_pit;
+  const latest = pit?.extra?.latest_cum_period;
+  if (typeof latest !== "string" || !latest) return [];
+  const errors: string[] = [];
+  // 只沿交付用到的计算链回查，Set 去重，也避免循环引用导致死循环。
+  const used = new Set<string>(ids);
+  for (const id of used) {
+    const c = run.calcById.get(id);
+    if (Array.isArray(c?.inputs_refs)) {
+      for (const ref of c.inputs_refs) if (ref?.ref_type === "calculation" && typeof ref.ref_id === "string") used.add(ref.ref_id);
+    }
+    if (c?.function !== "ttm_from_ytd" && c?.function !== "ttm_yoy_from_ytd") continue;
+    if (c.inputs?.end_period !== latest) errors.push(`${c.function}(${id}) 截止期必须为最新累计期 ${latest}，该期缺值时写字段缺口`);
+  }
+  // 整个函数都没算时，通用槽位校验不逐字段检查，不能让一个字段的缺口代替另一个。
+  if (ctx.stage === "financials" && pit.status === "partial" && Array.isArray(pit.missing)) {
+    const missing = (pit.missing as { period?: string; field?: string }[]).filter(m => m?.period === latest);
+    const gaps = new Set(Array.isArray(ctx.output.gaps) ? ctx.output.gaps.map(g => g?.operation) : []);
+    for (const slot of stageSlots("financials", run.region) as readonly Slot[]) {
+      const fields = slot.requiredGroups;
+      if (!fields?.some(field => missing.some(m => m.field === field))) continue;
+      if (ids.some(id => run.calcById.get(id)?.function === slot.fn)) continue; // 已有回执时由通用槽位校验逐项核对
+      for (const field of fields) {
+        const op = `${slot.fn}:${field}`;
+        if (!gaps.has(op)) errors.push(`最新累计期 ${latest} 未计算 ${op}，请补算或写缺口 operation=${op}`);
+      }
+    }
+  }
+  return errors;
+}
 
 /** PE 分位列只消费分位回执；登记、同源末值与复算继续由现有槽位检查负责。 */
 function validateValuation(ctx: StageValidationContext): string[] {
@@ -72,11 +110,16 @@ function validateRisk(ctx: StageValidationContext): string[] {
 
 export const FINANCE_STAGE_VALIDATORS: Record<string, (ctx: StageValidationContext) => string[]> = {
   profile: validateProfile,
+  financials: (ctx) => validateYtdPeriods(ctx, ctx.output.calculation_ids),
   valuation: validateValuation,
   risk: validateRisk,
   report: (ctx) => {
     const run = ctx.run as RunView;
     const report = run.report ?? "";
-    return [...reportPreludeErrors(report, reportPreludeLines(run.evidence.values(), run.calcById.values())), ...inferenceTierErrors(report)];
+    return [
+      ...reportPreludeErrors(report, reportPreludeLines(run.evidence.values(), run.calcById.values())),
+      ...inferenceTierErrors(report),
+      ...validateYtdPeriods(ctx, referencedIds(report).calculation),
+    ];
   },
 };

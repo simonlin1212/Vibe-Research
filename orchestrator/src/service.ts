@@ -287,7 +287,8 @@ export async function fetchEndpoint(
   }
   const args = assertArgs(ep, req.args);
   // 快照键在**参数校验之后**算:用校验过的 args,免得同一份查询因为写法不同算出两把键
-  const snapKey = snapshotKey(ep.id, symbol, args);
+  const cacheId = ep.cache_version === undefined ? ep.id : `${ep.id}@${ep.cache_version}`;
+  const snapKey = snapshotKey(cacheId, symbol, args);
   const consistency: Consistency = req.consistency ?? (req.refresh ? { mode: "fresh" } : DEFAULT_CONSISTENCY);
   // 端点自己声明的缓存上限(秒)。**调用方放宽不了** —— 它是数据本身的性质:
   // 产出里含"按此刻算出来"的字段时,缓存住就会被永久冻结(上午算的状态晚上还在读)。
