@@ -141,6 +141,7 @@ const STAGE_BODY: Record<Stage, (cfg: RunConfig) => string> = {
 
   valuation: (cfg) => `【阶段 valuation】
 - 读 RUN/fetch/fetch_pe_history.json(可选;失败或北交所 → percentile_rank 写 gaps,reason_code source_failed / not_supported_market)。
+- 若 pe_ttm_latest 在 missing 中，分位列保持「未获取」，percentile_rank 写 gaps(reason_code source_partial)。detail 写明缺口日期和已有的 reason，提示数据源可能稍后补齐时保留「可能」，无提示时不推断原因。
 - 用已有 evidence / calc 结果调用 calc(每个带 --evidence / --calc 引用):
   \`pe_deducted_annualized\`:--args '{"total_market_cap": <fetch_quote total_market_cap value>, "cap_unit": "<其 unit 原样>", "latest_quarter_deducted_profit": <latest_quarter value>, "profit_unit": "元"}' --evidence <total_market_cap ev> --calc <latest_quarter calc>;
   \`forward_pe\`:price = fetch_quote price,eps_forecast = FY T mean(--evidence 两条);

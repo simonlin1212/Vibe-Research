@@ -219,3 +219,33 @@ def test_c21_late_metadata_failure_retains_original_without_consumable_evidence(
     with (tmp_path / result["extra"]["original_raw_ref"]).open(newline="") as stream:
         assert list(csv.reader(stream)) == [fields, *rows]
     assert json.loads((tmp_path / "fetch/fetch_pe_history.json").read_text()) == result
+
+
+@pytest.mark.parametrize("pe", [None, "", "  "])
+def test_blank_pe_with_close_explains_latest_traded_day(monkeypatch, capsys, tmp_path, pe):
+    history = [row(f"2026-09-{i:02d}") for i in range(1, 29) if i % 7 not in (5, 6)]
+    assert len(history) == 20
+    rows = [row("2026-09-30", traded="0"), row("2026-09-29", pe), *history]
+    result, code = invoke(monkeypatch, capsys, tmp_path, rows)
+    assert (code, result["status"]) == (2, "partial")
+    fields = {e["field"]: e for e in result["evidence"]}
+    assert fields["pe_ttm_traded_history_points"]["value"] == 21
+    assert fields["close_unadjusted"]["period"] == "2026-09-29"
+    assert "pe_ttm_latest" not in fields
+    gap, = result["missing"]
+    assert (gap["field"], gap["period"]) == ("pe_ttm_latest", "2026-09-29")
+    assert "baostock 已返回 2026-09-29 的收盘价" in gap["reason"]
+    assert "PE 暂缺" in gap["reason"] and "可能" in gap["reason"]
+    assert result["extra"]["degraded"] == gap["reason"]
+    assert json.loads((tmp_path / "fetch/fetch_pe_history.json").read_text(encoding="utf-8")) == result
+
+
+@pytest.mark.parametrize("pe,close", [("bad", "20"), ("inf", "20"), ("--", "20"), ("", ""),
+                                     ("", "NaN"), ("", "0"), ("", "-2")])
+def test_pe_hint_needs_empty_cell_and_valid_close(monkeypatch, capsys, tmp_path, pe, close):
+    latest = row("2026-10-09", pe)
+    latest[2] = close
+    result, code = invoke(monkeypatch, capsys, tmp_path, [row("2026-10-08"), latest])
+    assert (code, result["status"]) == (2, "partial")
+    assert {"field": "pe_ttm_latest", "period": "2026-10-09"} in result["missing"]
+    assert "degraded" not in result["extra"]

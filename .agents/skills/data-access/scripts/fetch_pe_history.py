@@ -98,7 +98,15 @@ def main() -> None:
             col_index = idx.get(col)
             v = to_float(last[col_index]) if col_index is not None and col_index < len(last) else None
             if v is None or not math.isfinite(v):
-                res["missing"].append({"field": f, "period": d})
+                gap = {"field": f, "period": d}
+                if f == "pe_ttm_latest" and col_index is not None and col_index < len(last):
+                    raw_pe = last[col_index]
+                    close_index = idx.get("close")
+                    close = to_float(last[close_index]) if close_index is not None and close_index < len(last) else None
+                    if (raw_pe is None or (isinstance(raw_pe, str) and not raw_pe.strip())) and close is not None and close > 0:
+                        gap["reason"] = f"baostock 已返回 {d} 的收盘价，PE 暂缺，数据源可能稍后补齐。本次不计算 PE 历史分位。"
+                        res["extra"]["degraded"] = gap["reason"]
+                res["missing"].append(gap)
                 continue
             res["evidence"].append(evidence(script=SCRIPT, symbol=digits, market=market, field=f, value=v, unit=unit,
                                             period=d, source="baostock", endpoint=EP, raw_ref=raw["raw_ref"],
