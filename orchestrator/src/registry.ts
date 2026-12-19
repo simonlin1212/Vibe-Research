@@ -45,6 +45,8 @@ export interface EndpointDef {
    *    (Codex 架构评审 arch-r1 §B)。
    */
   cache_max_age_sec?: number | null;
+  /** 端点输出语义改变时递增，仅隔离该端点的旧快照。未声明时保持原键。 */
+  cache_version?: number;
   /**
    * 这个端点给谁看。缺省 `ui`(界面和 agent 都能用)。
    * `agent` = **界面不展示、只让 AI 调用**(如管制与准入、名单核查)——

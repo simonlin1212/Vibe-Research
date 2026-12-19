@@ -47,7 +47,8 @@ export const GLOBAL_STAGE_BODY: Record<Stage, (cfg: RunConfig) => string> = {
 - 对 revenue_cum、net_profit_parent_cum 各调一次 calc \`ttm_from_ytd\`:--args '{"cumulative": [{"period": "起..止", "value": ...}, ...], "end_period": "<本次取到的最新一期 period>", "unit": "<证据 unit 原样>", "money": true}',--evidence 列出 cumulative 里每一期的 ev id(一次只放一个字段)。
   需要的期:当期累计 + 上一财年全年 + 上年同期累计;当期本身是全年就只要它。**cumulative 每一项照抄证据的 period 与 value,end_period 必须是本次取到的最新一期**(编排器逐项核对,也核对是不是最新)。
 - 对 net_profit_parent_cum 调一次 calc \`ttm_yoy_from_ytd\`(参数同上;还需要再往前一年的全年与同期累计);营收可选。
-- 缺期 → 计算返回 not_meaningful:照样记录并列进 calculation_ids,同时写 gaps(operation = 函数名,reason_code insufficient_periods);某字段整段没有 → gaps operation="<函数名>:<字段>"。
+- 截止期统一取 extra.latest_cum_period。该期某字段没有累计值时，跳过该字段的合计及同比，以 operation="<函数名>:<字段>"、reason_code source_partial 写缺口，注明期间及原因，不用旧期替代。取数为 partial 时还要写 global_financials_pit 缺口。
+- 当期有值、缺少所需的历史期 → 计算返回 not_meaningful:照样记录并列进 calculation_ids,同时写 gaps(operation = 函数名,reason_code insufficient_periods);某字段整段没有 → gaps operation="<函数名>:<字段>"。
 - 写 RUN/stages/financials.json(calculation_ids 列出本阶段全部 calc id),schema:${schemaText("financials")}`,
 
   estimates: () => `【阶段 estimates(港美股)】

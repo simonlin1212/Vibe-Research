@@ -183,3 +183,27 @@ test("硬测试与温度计回填的命令行入口自己注册金融插件（�
   assert.match(r.stdout, /回填完成/);
   assert.doesNotMatch(r.stderr, /未注入/);
 });
+
+test("最新累计期缺收入时，不能用上一年全年收入交付近四季合计", () => {
+  const r = hkRun();
+  const latest = r.pit.evidence.shift()!;
+  r.pit.status = "partial";
+  r.pit.extra = { as_of: "2026-10-08", latest_cum_period: latest.period };
+  r.pit.missing = [{ field: latest.field, period: latest.period }];
+  const previous = r.pit.evidence[0];
+  const revenue = r.calcs[0];
+  revenue.inputs_refs = revenue.inputs_refs.slice(1, 2);
+  revenue.inputs.cumulative = [{ period: previous.period, value: previous.value }];
+  revenue.inputs.end_period = previous.period;
+  revenue.output.value = previous.value;
+  assert.ok(failed(r).some(name => name.startsWith("近四季合计 / 同比")));
+});
+
+test("报告直接引用未登记的近四季草稿时必须核查", () => {
+  const r = hkRun();
+  const draft = { ...r.calcs[0], calculation_id: "calc-1000000000000099" };
+  r.calcs.push(draft);
+  assert.deepEqual(failed(r), []);
+  r.report += `近四季收入 (${draft.calculation_id})\n`;
+  assert.ok(failed(r).some(name => name.startsWith("近四季合计 / 同比")));
+});
