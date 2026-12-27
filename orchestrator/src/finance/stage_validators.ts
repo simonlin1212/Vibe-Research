@@ -13,7 +13,8 @@ import type { RunView, Slot } from "../validator.ts";
 import { financeQuoteDecision } from "./quote_freshness.ts";
 import { identityCheck } from "./identity.ts";
 import { inferenceTierErrors } from "./inference_tiers.ts";
-import { reportPreludeErrors, reportPreludeLines } from "./report_prelude.ts";
+import { reportPreludeErrors, reportPreludeForRun } from "./report_prelude.ts";
+import { calculationLineage, isYtdCalculation, listedCalculationIds, ytdReceiptProblem } from "./ytd_receipts.ts";
 
 type SourceConflictEntry = { field?: string; period?: string; kind?: string; values?: { ref_id?: string }[] };
 
@@ -27,13 +28,9 @@ function validateYtdPeriods(ctx: StageValidationContext, ids: unknown): string[]
   if (typeof latest !== "string" || !latest) return [];
   const errors: string[] = [];
   // 只沿交付用到的计算链回查，Set 去重，也避免循环引用导致死循环。
-  const used = new Set<string>(ids);
-  for (const id of used) {
+  for (const id of calculationLineage(listedCalculationIds(ids), run.calcById)) {
     const c = run.calcById.get(id);
-    if (Array.isArray(c?.inputs_refs)) {
-      for (const ref of c.inputs_refs) if (ref?.ref_type === "calculation" && typeof ref.ref_id === "string") used.add(ref.ref_id);
-    }
-    if (c?.function !== "ttm_from_ytd" && c?.function !== "ttm_yoy_from_ytd") continue;
+    if (!c || !isYtdCalculation(c.function)) continue;
     if (c.inputs?.end_period !== latest) errors.push(`${c.function}(${id}) 截止期必须为最新累计期 ${latest}，该期缺值时写字段缺口`);
   }
   // 整个函数都没算时，通用槽位校验不逐字段检查，不能让一个字段的缺口代替另一个。
@@ -53,14 +50,39 @@ function validateYtdPeriods(ctx: StageValidationContext, ids: unknown): string[]
   return errors;
 }
 
-/** PE 分位列只消费分位回执；登记、同源末值与复算继续由现有槽位检查负责。 */
+/** 标准列只消费契约允许的回执，缺值保留「未获取」。 */
 function validateValuation(ctx: StageValidationContext): string[] {
+  const run = ctx.run as RunView;
   const columns = ctx.output.standard_columns as Record<string, unknown> | undefined;
-  const id = columns?.pe_ttm_percentile;
-  if (typeof id !== "string" || !id.startsWith("calc-")) return [];
-  const record = (ctx.run as RunView).calcById.get(id);
-  return record?.function === "percentile_rank" ? [] :
-    [`standard_columns.pe_ttm_percentile 引用的 ${id} 必须是 percentile_rank 计算回执`];
+  const errors: string[] = [];
+  const pe = columns?.pe_ttm_percentile;
+  if (typeof pe === "string" && pe.startsWith("calc-") && run.calcById.get(pe)?.function !== "percentile_rank") {
+    errors.push(`standard_columns.pe_ttm_percentile 引用的 ${pe} 必须是 percentile_rank 计算回执`);
+  }
+  const yoy = columns?.ttm_yoy;
+  if ((run.region === "US" || run.region === "HK") && typeof yoy === "string" && yoy.startsWith("calc-")) {
+    const c = run.calcById.get(yoy);
+    const registered = new Set(listedCalculationIds(run.stage("financials")?.calculation_ids));
+    const problem = c?.function !== "ttm_yoy_from_ytd" || c.output?.status !== "ok" || !Number.isFinite(c.output.value)
+      ? "必须引用有效的归母 ttm_yoy_from_ytd 回执"
+      : ytdReceiptProblem(c, run.fetch.global_financials_pit, registered, "net_profit_parent_cum");
+    if (problem) errors.push(`standard_columns.ttm_yoy (${yoy}) ${problem}，没有可用回执时填「未获取:原因」`);
+  }
+  return errors;
+}
+
+function validateReportYtd(ctx: StageValidationContext, run: RunView, report: string): string[] {
+  if (run.region !== "US" && run.region !== "HK") return [];
+  const roots = [...referencedIds(report).calculation, ...listedCalculationIds(ctx.output.calculation_ids)];
+  const registered = new Set(listedCalculationIds(run.stage("financials")?.calculation_ids));
+  const errors: string[] = [];
+  for (const id of calculationLineage(roots, run.calcById)) {
+    const c = run.calcById.get(id);
+    if (!c || !isYtdCalculation(c.function)) continue;
+    const problem = ytdReceiptProblem(c, run.fetch.global_financials_pit, registered);
+    if (problem) errors.push(`${c.function}(${id}) ${problem}`);
+  }
+  return errors;
 }
 
 /** profile:agent 写的报价判定必须与从证据推导出来的一致(不许自己编一个更好看的) */
@@ -117,9 +139,9 @@ export const FINANCE_STAGE_VALIDATORS: Record<string, (ctx: StageValidationConte
     const run = ctx.run as RunView;
     const report = run.report ?? "";
     return [
-      ...reportPreludeErrors(report, reportPreludeLines(run.evidence.values(), run.calcById.values())),
+      ...reportPreludeErrors(report, reportPreludeForRun(run)),
       ...inferenceTierErrors(report),
-      ...validateYtdPeriods(ctx, referencedIds(report).calculation),
+      ...validateReportYtd(ctx, run, report),
     ];
   },
 };

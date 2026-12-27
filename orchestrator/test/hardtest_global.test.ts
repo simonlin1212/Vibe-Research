@@ -207,3 +207,23 @@ test("报告直接引用未登记的近四季草稿时必须核查", () => {
   r.report += `近四季收入 (${draft.calculation_id})\n`;
   assert.ok(failed(r).some(name => name.startsWith("近四季合计 / 同比")));
 });
+
+test("PR70 硬测试：从报告所引的下游换汇继续追溯多层旧期 TTM", (t) => {
+  const r = hkRun();
+  const prior = r.pit.evidence[4];
+  const stale = { ...r.calcs[1], calculation_id: "calc-1000000000000098",
+    inputs: { ...r.calcs[1].inputs, cumulative: [{ period: prior.period, value: prior.value }], end_period: prior.period },
+    inputs_refs: [{ ref_type: "evidence", ref_id: String(prior.id) }] };
+  const converted: Calc = { calculation_id: "calc-1000000000000099", function: "fx_convert", inputs: {},
+    inputs_refs: [{ ref_type: "calculation", ref_id: stale.calculation_id }], output: { status: "ok", value: 1, unit: "港元", details: {} } };
+  const downstream: Calc = { calculation_id: "calc-1000000000000100", function: "ratio", inputs: {},
+    inputs_refs: [{ ref_type: "calculation", ref_id: converted.calculation_id }], output: { status: "ok", value: 1, unit: "倍", details: {} } };
+  r.calcs.push(stale, converted, downstream);
+  const dir = write(r);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.ok(judgeGlobal(dir, HK).pass, "未被交付引用的计算链只是草稿");
+  fs.writeFileSync(path.join(dir, "report.md"), r.report + `换汇后近四季结果 (${downstream.calculation_id})\n`);
+  const ytd = judgeGlobal(dir, HK).checks.find((c) => c.name.startsWith("近四季合计 / 同比"));
+  assert.equal(ytd?.pass, false);
+  assert.match(ytd?.detail ?? "", new RegExp(stale.calculation_id));
+});
