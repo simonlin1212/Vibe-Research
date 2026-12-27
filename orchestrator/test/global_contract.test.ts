@@ -381,3 +381,84 @@ test("港美股报告不能直接或间接引用旧期近四季草稿，未引�
     assert.doesNotThrow(() => FINANCE_STAGE_VALIDATORS.financials({ stage: "financials", run, output: { calculation_ids } }));
   }
 });
+
+const ytdId = "calc-000000000000aa01";
+const ytdDownstream = "calc-000000000000aa02";
+const ytdConsumer = "calc-000000000000aa03";
+const pitRun = (evidence: Ev[], records: Rec[], registered: string[], region = "US", other: Ev[] = []) =>
+  withStages(view([...evidence, ...other], records, {
+    global_financials_pit: { status: "partial", evidence, extra: { latest_cum_period: P.q1fy26 } },
+  }, region), { financials: registered });
+const reportYtdErrors = (run: RunView, id?: string) => {
+  run.report = id ? `近四季计算 (${id})` : "最新期金额缺值";
+  return FINANCE_STAGE_VALIDATORS.report({ stage: "report", run, output: so("report", []) }).join("\n");
+};
+
+test("PR70 报告：截止期正确也要拒绝未登记的直接与间接 TTM 回执", () => {
+  const receipt = ttm({}, NP, ytdId);
+  const intermediate = calc(ytdDownstream, "fx_convert", {}, [], [ytdId]);
+  const delivery = calc(ytdConsumer, "ratio", {}, [], [ytdDownstream]);
+  const run = pitRun(NP, [receipt, intermediate, delivery], []);
+  assert.equal(reportYtdErrors(run), "", "只落盘的草稿不参与最终校验");
+  for (const id of [ytdId, ytdConsumer]) assert.match(reportYtdErrors(run, id), /登记.*financials|financials.*登记/);
+  assert.equal(reportYtdErrors(pitRun(NP, [receipt, intermediate, delivery], [ytdId]), ytdConsumer), "");
+});
+
+test("PR70 报告：实际引用的最新期 TTM 仍要核对 PIT 来源、字段、期间、金额和单位", async (t) => {
+  const receipt = () => ttm({}, NP, ytdId);
+  const nonPit = NP.map((e) => ({ ...e, id: e.id + "other" }));
+  const quarters = NP.map((e) => ({ ...e, field: "net_profit_parent_quarter" }));
+  const cases: [string, Rec, Ev[], Ev[]][] = [
+    ["无本轮 PIT 证据", ttm({}, nonPit, ytdId), NP, nonPit],
+    ["单季字段不能当累计值", ttm({}, quarters, ytdId), quarters, []],
+    ["混用字段", receipt(), NP.map((e, i) => i ? e : { ...e, field: "revenue_cum" }), []],
+    ["期间不一致", ttm({ cumulative: [...list(NP).slice(0, -1), { period: "2025-09-28..2025-12-26", value: NP[3].value }] }, NP, ytdId), NP, []],
+    ["金额不一致", ttm({ cumulative: [...list(NP).slice(0, -1), { period: P.q1fy26, value: NP[2].value }] }, NP, ytdId), NP, []],
+    ["单位不一致", ttm({ unit: "亿港元" }, NP, ytdId), NP, []],
+    ["最新期缺值却抄上一期金额", ttm({ cumulative: [...list(NP).slice(0, -1), { period: P.q1fy26, value: NP[2].value }] }, NP.slice(0, -1), ytdId), NP.slice(0, -1), []],
+  ];
+  for (const [name, record, evidence, other] of cases) {
+    await t.test(name, () => {
+      const downstream = calc(ytdDownstream, "fx_convert", {}, [], [record.calculation_id]);
+      const run = pitRun(evidence, [record, downstream], [record.calculation_id], "HK", other);
+      assert.match(reportYtdErrors(run, ytdDownstream), new RegExp(record.calculation_id));
+    });
+  }
+  assert.equal(reportYtdErrors(pitRun(NP, [receipt()], [ytdId]), ytdId), "");
+});
+
+test("PR70 估值：standard_columns.ttm_yoy 必须引用登记过的最新归母同比，缺值可留空", async (t) => {
+  for (const region of ["US", "HK"]) {
+    await t.test(region, () => {
+      const latest = { ...ttm({}, NP, ytdId), function: "ttm_yoy_from_ytd", output: { status: "ok", value: 0.1, unit: "小数" } };
+      const old = { ...latest, calculation_id: ytdDownstream, inputs: { ...latest.inputs, end_period: P.fy25 } };
+      const unregistered = { ...latest, calculation_id: "calc-000000000000aa04" };
+      const noValue = { ...latest, calculation_id: "calc-000000000000aa05", output: { status: "not_meaningful", value: null, unit: "小数" } };
+      const revenue = NP.map((e) => ({ ...e, id: e.id + "rv", field: "revenue_cum" }));
+      const revenueYoy = { ...ttm({}, revenue, "calc-000000000000aa06"), function: latest.function, output: latest.output };
+      const run = pitRun([...NP, ...revenue], [latest, old, unregistered, noValue, revenueYoy],
+        [ytdId, ytdDownstream, noValue.calculation_id, revenueYoy.calculation_id], region);
+      const check = (value: string) => FINANCE_STAGE_VALIDATORS.valuation({
+        stage: "valuation", run, output: { ...so("valuation", []), standard_columns: { ttm_yoy: value } },
+      }).join("\n");
+      assert.match(check(ytdDownstream), /standard_columns\.ttm_yoy.*最新累计期/);
+      assert.match(check(unregistered.calculation_id), /financials/);
+      assert.match(check(noValue.calculation_id), /有效/);
+      assert.match(check(revenueYoy.calculation_id), /net_profit_parent_cum/);
+      assert.equal(check(ytdId), "");
+      assert.equal(check("未获取:最新累计期归母缺值"), "");
+    });
+  }
+});
+
+test("PR70 财务：计算整组缺失时明确登记最新累计期字段缺口", () => {
+  const run = pitRun(NP, [], []);
+  run.fetch.global_financials_pit!.missing = [{ field: "revenue_cum", period: P.q1fy26 }];
+  const check = (operations: string[]) => FINANCE_STAGE_VALIDATORS.financials({
+    stage: "financials", run, output: so("financials", [], operations.map(operation => ({ operation }))),
+  });
+  const profit = "ttm_from_ytd:net_profit_parent_cum";
+  const revenue = "ttm_from_ytd:revenue_cum";
+  assert.match(check([profit]).join("\n"), new RegExp(revenue));
+  assert.deepEqual(check([revenue, profit]), []);
+});

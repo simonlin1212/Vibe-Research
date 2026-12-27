@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import "../src/finance/register.ts";
+import { stageScripts } from "../src/config.ts";
 import { caliberHintLines, latestDuePeriod } from "../src/finance/caliber_hints.ts";
 import { reportPreludeLines, reportPreludePrompt } from "../src/finance/report_prelude.ts";
 import type { CalcRecord, EvidenceItem } from "../src/merge.ts";
@@ -135,4 +136,41 @@ test("口径提示接在 PE 分位披露之后，进入报告提示词，生产 
   // 没有口径错位时提示词不多出那句说明
   fs.writeFileSync(path.join(dir, "fetch/test.json"), JSON.stringify({ script: "test", evidence: [ev("ev-aaaaaa01"), evidence[1]] }));
   assert.equal(reportPreludePrompt(dir), "");
+});
+
+test("PR70 财务重试：固定披露不能强制报告引用未登记的旧期 TTM", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vra-ttm-retry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const sub of ["fetch", "calcs", "stages"]) fs.mkdirSync(path.join(dir, sub));
+  const put = (rel: string, v: unknown) => fs.writeFileSync(path.join(dir, rel), JSON.stringify(v));
+  const oldPeriod = "2025-01-01..2025-12-31", latest = "2026-01-01..2026-06-30";
+  const financeEvidence = [
+    ev("ev-aaaaaa10", { symbol: "AAPL", market: "US", field: "net_profit_parent_cum", unit: "美元", currency: "USD", period: oldPeriod }),
+    ev("ev-aaaaaa11", { symbol: "AAPL", market: "US", field: "net_profit_parent_cum", unit: "美元", currency: "USD", period: latest }),
+  ];
+  const quoteEvidence = [ev("ev-aaaaaa12", { currency: "USD" }), ev("ev-aaaaaa13")];
+  const draft = calc(10, "ttm_from_ytd", [financeEvidence[0].id], { cumulative: q([[oldPeriod, 1]]), end_period: oldPeriod, unit: "美元" });
+  const accepted = calc(11, "ttm_from_ytd", [financeEvidence[1].id], { cumulative: q([[latest, 1]]), end_period: latest, unit: "美元" });
+  const other = calc(12, "forward_pe", quoteEvidence.map((e) => e.id));
+  const derived = calc(13, "fx_convert", [cid(10), quoteEvidence[1].id]);
+  put("fetch/_plan.json", { region: "US", stage_plan: stageScripts() });
+  put("fetch/global_financials_pit.json", { script: "global_financials_pit", status: "ok", evidence: financeEvidence, extra: { latest_cum_period: latest } });
+  put("fetch/quote.json", { script: "quote", evidence: quoteEvidence });
+  for (const [name, receipt] of Object.entries({ draft, accepted, other, derived })) put(`calcs/${name}.json`, receipt);
+  put("stages/financials.json", { stage: "financials", status: "complete", calculation_ids: [cid(11)] });
+  put("stages/report.json", { stage: "report", status: "complete", summary: "测试", evidence_ids: [], calculation_ids: [cid(12)], gaps: [] });
+  const wanted = reportPreludeLines([...financeEvidence, ...quoteEvidence], [accepted, other]);
+  assert.equal(wanted.length, 1, "有效的其他披露应保留");
+  const prompt = reportPreludePrompt(dir);
+  const errorsOf = (extra = "") => {
+    fs.writeFileSync(path.join(dir, "report.md"), `# 示例报告 · 状态:complete\n\n${wanted.join("\n")}\n\n## 事实\n${extra}`);
+    return validateStage("report", loadRun(dir)).errors.join("\n");
+  };
+  assert.deepEqual({
+    promptRequiresDraft: prompt.includes(cid(10)),
+    promptRequiresDerived: prompt.includes(cid(13)),
+    reportBlockedWithoutDraft: errorsOf().includes("报告开头的固定披露"),
+    explicitDraftRejected: errorsOf(`近四季结果 (${cid(10)})`).includes("最新累计期"),
+  }, { promptRequiresDraft: false, promptRequiresDerived: false, reportBlockedWithoutDraft: false, explicitDraftRejected: true });
+  assert.ok(prompt.includes(wanted[0]!));
 });
