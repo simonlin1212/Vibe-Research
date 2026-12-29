@@ -21,7 +21,7 @@ import { complianceGate, referencedIds } from "../gate.ts";
 import { readJsonIfExists, writeJson } from "../fsutil.ts";
 import { twNextDisclosure } from "./industry.ts";
 import { identityCheck } from "./identity.ts";
-import { calculationLineage, isYtdCalculation, listedCalculationIds, upstreamCalculationIds, ytdReceiptProblem } from "./ytd_receipts.ts";
+import { calculationLineage, isYtdCalculation, listedCalculationIds, ytdReceiptProblem } from "./ytd_receipts.ts";
 import { shDate } from "../knowledge.ts";
 import type { Manifest } from "../merge.ts";
 import { loadProductConfig } from "../productConfig.ts";
@@ -1271,8 +1271,6 @@ const FX_PAIRS: Record<string, [string, string]> = { forward_pe: ["price_unit", 
 /** A 股专用口径(单季拆分 / 扣非年化 / 单季环比):港美股运行里不该出现 */
 const A_SHARE_ONLY_FNS = ["quarterize", "latest_quarter", "ttm_sum", "ttm_yoy", "qoq", "pe_deducted_annualized"];
 const BENCHMARK_KEY: Record<string, string> = { US: "usINX", HK: "hkHSI" };
-/** 港美股契约里按口径引用近四季合计 / 同比的估值计算 */
-const YTD_CONSUMERS = ["pe_ttm_from_parts", "forward_vs_ttm_judgement"];
 
 /**
  * G 组 · 港美股研究(真实运行 AAPL / 00700)。编排器的阶段校验已在运行中逐项拦过一遍;
@@ -1316,14 +1314,14 @@ export function judgeGlobal(d: string, want: { symbol: string; market: "US" | "H
   const late = pitEv.filter((e) => !(String(e.as_of) <= asOf) || !(String(e.period).slice(-10) <= asOf));
   checks.push(ok("财务按公告日过滤:研究日 ≤ 运行日,每条公告日与期末 ≤ 研究日", pit?.status !== "failed" && /^\d{4}-\d{2}-\d{2}$/.test(asOf) && !!runDay && asOf <= runDay && pitEv.length > 0 && late.length === 0,
     `研究日 ${asOf || "无"} / 运行日 ${runDay || "无"} / ${pitEv.length} 条${late.length ? `,越界 ${late.slice(0, 3).map((e) => `${e.id}@${e.as_of}`).join(" ")}` : ""}`));
-  // 只验登记或被交付引用的回执。报告可以从任意下游函数逐级引用 TTM。
+  // 从最终阶段登记、估值标准列和报告引用出发，沿计算链追溯 TTM。
   const finIds = new Set(listedCalculationIds(readStage(d, "financials")?.calculation_ids));
   const cols = (valuation.standard_columns as Record<string, unknown> | undefined) ?? {};
   const roots = [...finIds,
-    ...calcs.filter(c => YTD_CONSUMERS.includes(c.function)).flatMap(upstreamCalculationIds),
+    ...listedCalculationIds(valuation.calculation_ids),
+    ...listedCalculationIds(Object.values(cols)).filter(id => id.startsWith("calc-")),
     ...referencedIds(report).calculation,
     ...listedCalculationIds(readStage(d, "report")?.calculation_ids),
-    ...(typeof cols.ttm_yoy === "string" && cols.ttm_yoy.startsWith("calc-") ? [cols.ttm_yoy] : []),
   ];
   const used = calculationLineage(roots, new Map(calcs.map(c => [c.calculation_id, c])));
   const ytd = calcs.filter(c => isYtdCalculation(c.function) && used.has(c.calculation_id));

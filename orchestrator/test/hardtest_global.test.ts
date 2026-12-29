@@ -227,3 +227,64 @@ test("PR70 硬测试：从报告所引的下游换汇继续追溯多层旧期 TT
   assert.equal(ytd?.pass, false);
   assert.match(ytd?.detail ?? "", new RegExp(stale.calculation_id));
 });
+
+test("PR70 硬测试：仅追溯已交付的估值重试回执", async (t) => {
+  for (const fn of ["pe_ttm_from_parts", "forward_vs_ttm_judgement"] as const) {
+    await t.test(fn, async (t) => {
+      const r = hkRun();
+      const [, ttmProfit, ttmYoy, , finalPe] = r.calcs;
+      const isPe = fn === "pe_ttm_from_parts";
+      const current = isPe ? ttmProfit : ttmYoy;
+      const prior = r.pit.evidence[4];
+      r.pit.extra = { as_of: "2026-10-08", latest_cum_period: current.inputs.end_period };
+      const stale: Calc = { ...current, calculation_id: "calc-1000000000000101",
+        inputs: { ...current.inputs, end_period: prior.period, cumulative: [{ period: prior.period, value: prior.value }] },
+        inputs_refs: [{ ref_type: "evidence", ref_id: String(prior.id) }],
+        output: { ...current.output, value: isPe ? prior.value : 0.04 } };
+      const staleRef = { ref_type: "calculation", ref_id: stale.calculation_id };
+      const draft: Calc = isPe
+        ? { ...finalPe, calculation_id: "calc-1000000000000102", inputs: { ...finalPe.inputs, ttm_profit: stale.output.value },
+          inputs_refs: [...finalPe.inputs_refs.filter(ref => ref.ref_type === "evidence"), staleRef] }
+        : { calculation_id: "calc-1000000000000102", function: fn,
+          inputs: { forward_cagr_value: 0.08, ttm_yoy_value: stale.output.value }, inputs_refs: [staleRef],
+          output: { status: "ok", value: 4, unit: "百分点", details: {} } };
+      r.calcs.push(stale, draft);
+      const active = [finalPe.calculation_id];
+      const valuation = { ...r.valuation, calculation_ids: active, standard_columns: r.valuation.standard_columns as Record<string, string> };
+      const uses: [string, (dir: string) => void][] = [
+        ["估值阶段登记", dir => writeJson(path.join(dir, "stages", "valuation.json"),
+          { ...valuation, calculation_ids: [...active, draft.calculation_id] })],
+        ["报告阶段登记", dir => writeJson(path.join(dir, "stages", "report.json"), { calculation_ids: [draft.calculation_id] })],
+        ["报告正文引用", dir => fs.writeFileSync(path.join(dir, "report.md"), r.report + `估值对照 (${draft.calculation_id})\n`)],
+      ];
+      if (isPe) {
+        const peg: Calc = { calculation_id: "calc-1000000000000103", function: "peg", inputs: { pe: draft.output.value, cagr: 0.08 },
+          inputs_refs: [{ ref_type: "calculation", ref_id: draft.calculation_id }],
+          output: { status: "ok", value: 1.67, unit: "倍", details: {} } };
+        r.calcs.push(peg);
+        uses.push(["标准列间接引用", dir => writeJson(path.join(dir, "stages", "valuation.json"),
+          { ...valuation, standard_columns: { ...valuation.standard_columns, peg: peg.calculation_id } })]);
+      }
+      await t.test("只落盘的草稿不影响交付", (t) => {
+        const dir = write(r);
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        writeJson(path.join(dir, "stages", "valuation.json"), valuation);
+        const result = judgeGlobal(dir, HK);
+        assert.deepEqual(result.checks.filter(check => !check.pass), []);
+      });
+      for (const [name, use] of uses) {
+        await t.test(name, (t) => {
+          const dir = write(r);
+          t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+          writeJson(path.join(dir, "stages", "valuation.json"), valuation);
+          use(dir);
+          const result = judgeGlobal(dir, HK);
+          const failures = result.checks.filter(check => !check.pass);
+          assert.equal(failures.length, 1, JSON.stringify(failures));
+          assert.match(failures[0].name, /^近四季合计 \/ 同比/);
+          assert.ok(failures[0].detail.includes(stale.calculation_id));
+        });
+      }
+    });
+  }
+});
