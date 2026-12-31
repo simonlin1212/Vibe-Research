@@ -258,3 +258,56 @@ def test_yahoo_key_stats_without_report_currency_drop_fin_money(market, symbol, 
     with_ccy = mg.yahoo_key_statistics_map({**res, "financial_currency": "CNY"}, _ctx(market=market, symbol=symbol))
     rev = next(e for e in with_ccy["evidence"] if e["field"] == "revenue_ttm")
     assert (rev["value"], rev["currency"], rev["unit"]) == (100.0, "CNY", "人民币") and with_ccy["missing"] == []
+
+
+@pytest.mark.parametrize("market,symbol", [("HK", "00700"), ("US", "AAPL")])
+@pytest.mark.parametrize("key", ["revenue", "net_profit_parent", "eps_basic"])
+@pytest.mark.parametrize("raw", [True, False, None, "", "--", "bad", float("inf"), float("nan"), pytest.param(10**400, id="overflow"), [], {}, 0, 1, "-2.5"])
+def test_pit_amounts_distinguish_boolean_missing_and_number(market, symbol, key, raw):
+    row = {"period": "2025-01-01..2025-03-31", "kind": "ytd", "months": 3, "code": "003",
+           "notice_date": "2025-04-09", "currency": "USD", "revenue": 20, "net_profit_parent": 5, key: raw}
+    result = mg.global_financials_pit_map({"rows": [row]}, _ctx(market=market, symbol=symbol))
+    fields = {key + "_cum", key + "_quarter"}
+    values = {e["field"]: e["value"] for e in result["evidence"] if e["field"] in fields}
+    if (type(raw) is int and raw in (0, 1)) or raw == "-2.5":
+        assert values == {field: float(raw) for field in fields}
+        assert not result["missing"]
+    elif key == "eps_basic" and raw in (None, "", "--"):
+        assert not values and not result["missing"]
+    else:
+        assert not values and result["status"] == "partial"
+        assert {(g["field"], g["period"]) for g in result["missing"]} == {(f, row["period"]) for f in fields}
+        assert all(("布尔" in g["reason"]) == isinstance(raw, bool) for g in result["missing"])
+
+
+def test_pit_no_usable_amounts_keeps_quarter_gaps():
+    row = {"period": "2025-04-01..2025-06-30", "kind": "quarter", "months": 3, "code": "008",
+           "notice_date": "2025-07-15", "currency": "USD", "net_profit_parent": False}
+    result = mg.global_financials_pit_map({"rows": [row]}, _ctx(market="US", symbol="AAPL"))
+    assert result["status"] == "failed" and not result["evidence"]
+    assert {g["field"] for g in result["missing"]} == {"revenue_quarter", "net_profit_parent_quarter"}
+
+
+@pytest.mark.parametrize("market,symbol,ccy,profit", [
+    ("US", "AAPL", "美元", "PARENT_HOLDER_NETPROFIT"), ("HK", "00700", "港元", "HOLDER_PROFIT"),
+])
+def test_pit_latest_bad_amount_does_not_reuse_earlier_disclosure(monkeypatch, market, symbol, ccy, profit):
+    from sources import eastmoney
+    annual = _row("001", "2025-01-01", "2025-12-31", "2026-03-01", 40, ccy, profit)
+    latest = _row("003", "2026-01-01", "2026-03-31", "2026-05-01", 0, ccy, profit)
+    latest["BASIC_EPS"] = "  -  "
+    rows = [latest, {**latest, profit: 999}, annual]
+    monkeypatch.setattr(eastmoney, "key_indicators_global", lambda *a, **kw: rows)
+    ctx = _ctx(market=market, symbol=symbol)
+    def fetch():
+        return mg.global_financials_pit_map(gr.global_financials_pit(symbol, market, as_of="2026-06-30"), ctx)
+    assert fetch()["status"] == "ok"
+    latest[profit] = False
+    result = fetch()
+    period = "2026-01-01..2026-03-31"
+    assert result["status"] == "partial" and result["extra"]["latest_cum_period"] == period
+    assert {(g["field"], g["period"]) for g in result["missing"]} == {
+        ("net_profit_parent_cum", period), ("net_profit_parent_quarter", period)}
+    assert {e["field"]: e["value"] for e in result["evidence"] if e["period"] == period} == {
+        "revenue_cum": 0, "revenue_quarter": 0}
+    assert [e["value"] for e in result["evidence"] if e["field"] == "net_profit_parent_cum"] == [10]

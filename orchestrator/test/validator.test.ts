@@ -1243,3 +1243,37 @@ for (const region of [undefined, "US", "HK"] as const) {
     } finally { fs.rmSync(f.d, { recursive: true, force: true }); }
   });
 }
+
+test("港美股最新期缺少一项或两项累计金额时，逐项核对计算与缺口", () => {
+  for (const region of ["US", "HK"]) {
+    const ep = "global_financials_pit", period = "2025-01-01..2025-12-31";
+    const symbol = region === "US" ? "AAPL" : "00700";
+    const history = ev("ev-aaaaa1", "net_profit_parent_cum", 10, { market: region, symbol, period: "2024-01-01..2024-12-31", as_of: "2025-03-01" });
+    const revenue = ev("ev-aaaaa2", "revenue_cum", 100, { market: region, symbol, period, as_of: "2026-03-01" });
+    const ops = [ep, "ttm_from_ytd:revenue_cum", "ttm_from_ytd:net_profit_parent_cum", "ttm_yoy_from_ytd:net_profit_parent_cum"];
+    const check = (gaps: string[], income: "missing" | "omitted" | "computed" = "missing") => {
+      const d = tmpRun();
+      try {
+        const fields = income === "missing" ? ["net_profit_parent_cum", "revenue_cum"] : ["net_profit_parent_cum"];
+        const missing = fields.map(field => ({ field, period, reason: "源字段为布尔值" }));
+        const evidence = income === "missing" ? [history] : [history, revenue];
+        putFetch(d, ep, "partial", evidence, { latest_cum_period: period }, { market: region, symbol, missing });
+        if (income === "computed") {
+          const rec = calc("ttm_from_ytd", [{ ref_type: "evidence", ref_id: revenue.id }]);
+          writeJson(path.join(d, "calcs", "01_revenue.json"), { ...rec, output: { ...rec.output, value: 100, unit: "元" },
+            inputs: { cumulative: [{ period, value: 100 }], end_period: period, unit: "元", money: true } });
+        }
+        writeJson(path.join(d, "stages", "financials.json"), { stage: "financials", status: "incomplete", summary: "最新累计期缺归母净利润",
+          evidence_ids: evidence.map(e => e.id), calculation_ids: income === "computed" ? [CALC_ID] : [], gaps: gaps.map(op => gap(op, "source_partial")) });
+        const run = loadRun(d, undefined, { region, plan: { financials: { required: [ep], optional: [] } }, critical: [], endpoints: {} });
+        const result = validateStage("financials", run);
+        return { errors: result.errors, status: deriveStageStatus("financials", result.ok, false, run) };
+      } finally { fs.rmSync(d, { recursive: true, force: true }); }
+    };
+    assert.deepEqual(check(ops), { errors: [], status: "incomplete" });
+    for (const drop of ops) assert.ok(check(ops.filter(s => s !== drop)).errors.some(e => e.includes(drop)), drop);
+    const profitGaps = ops.filter(s => s !== "ttm_from_ytd:revenue_cum");
+    assert.deepEqual(check(profitGaps, "computed"), { errors: [], status: "incomplete" });
+    assert.match(check(profitGaps, "omitted").errors.join("\n"), /ttm_from_ytd:revenue_cum/);
+  }
+});

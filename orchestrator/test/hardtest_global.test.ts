@@ -183,3 +183,108 @@ test("硬测试与温度计回填的命令行入口自己注册金融插件（�
   assert.match(r.stdout, /回填完成/);
   assert.doesNotMatch(r.stderr, /未注入/);
 });
+
+test("最新累计期缺收入时，不能用上一年全年收入交付近四季合计", () => {
+  const r = hkRun();
+  const latest = r.pit.evidence.shift()!;
+  r.pit.status = "partial";
+  r.pit.extra = { as_of: "2026-10-08", latest_cum_period: latest.period };
+  r.pit.missing = [{ field: latest.field, period: latest.period }];
+  const previous = r.pit.evidence[0];
+  const revenue = r.calcs[0];
+  revenue.inputs_refs = revenue.inputs_refs.slice(1, 2);
+  revenue.inputs.cumulative = [{ period: previous.period, value: previous.value }];
+  revenue.inputs.end_period = previous.period;
+  revenue.output.value = previous.value;
+  assert.ok(failed(r).some(name => name.startsWith("近四季合计 / 同比")));
+});
+
+test("报告直接引用未登记的近四季草稿时必须核查", () => {
+  const r = hkRun();
+  const draft = { ...r.calcs[0], calculation_id: "calc-1000000000000099" };
+  r.calcs.push(draft);
+  assert.deepEqual(failed(r), []);
+  r.report += `近四季收入 (${draft.calculation_id})\n`;
+  assert.ok(failed(r).some(name => name.startsWith("近四季合计 / 同比")));
+});
+
+test("PR70 硬测试：从报告所引的下游换汇继续追溯多层旧期 TTM", (t) => {
+  const r = hkRun();
+  const prior = r.pit.evidence[4];
+  const stale = { ...r.calcs[1], calculation_id: "calc-1000000000000098",
+    inputs: { ...r.calcs[1].inputs, cumulative: [{ period: prior.period, value: prior.value }], end_period: prior.period },
+    inputs_refs: [{ ref_type: "evidence", ref_id: String(prior.id) }] };
+  const converted: Calc = { calculation_id: "calc-1000000000000099", function: "fx_convert", inputs: {},
+    inputs_refs: [{ ref_type: "calculation", ref_id: stale.calculation_id }], output: { status: "ok", value: 1, unit: "港元", details: {} } };
+  const downstream: Calc = { calculation_id: "calc-1000000000000100", function: "ratio", inputs: {},
+    inputs_refs: [{ ref_type: "calculation", ref_id: converted.calculation_id }], output: { status: "ok", value: 1, unit: "倍", details: {} } };
+  r.calcs.push(stale, converted, downstream);
+  const dir = write(r);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.ok(judgeGlobal(dir, HK).pass, "未被交付引用的计算链只是草稿");
+  fs.writeFileSync(path.join(dir, "report.md"), r.report + `换汇后近四季结果 (${downstream.calculation_id})\n`);
+  const ytd = judgeGlobal(dir, HK).checks.find((c) => c.name.startsWith("近四季合计 / 同比"));
+  assert.equal(ytd?.pass, false);
+  assert.match(ytd?.detail ?? "", new RegExp(stale.calculation_id));
+});
+
+test("PR70 硬测试：仅追溯已交付的估值重试回执", async (t) => {
+  for (const fn of ["pe_ttm_from_parts", "forward_vs_ttm_judgement"] as const) {
+    await t.test(fn, async (t) => {
+      const r = hkRun();
+      const [, ttmProfit, ttmYoy, , finalPe] = r.calcs;
+      const isPe = fn === "pe_ttm_from_parts";
+      const current = isPe ? ttmProfit : ttmYoy;
+      const prior = r.pit.evidence[4];
+      r.pit.extra = { as_of: "2026-10-08", latest_cum_period: current.inputs.end_period };
+      const stale: Calc = { ...current, calculation_id: "calc-1000000000000101",
+        inputs: { ...current.inputs, end_period: prior.period, cumulative: [{ period: prior.period, value: prior.value }] },
+        inputs_refs: [{ ref_type: "evidence", ref_id: String(prior.id) }],
+        output: { ...current.output, value: isPe ? prior.value : 0.04 } };
+      const staleRef = { ref_type: "calculation", ref_id: stale.calculation_id };
+      const draft: Calc = isPe
+        ? { ...finalPe, calculation_id: "calc-1000000000000102", inputs: { ...finalPe.inputs, ttm_profit: stale.output.value },
+          inputs_refs: [...finalPe.inputs_refs.filter(ref => ref.ref_type === "evidence"), staleRef] }
+        : { calculation_id: "calc-1000000000000102", function: fn,
+          inputs: { forward_cagr_value: 0.08, ttm_yoy_value: stale.output.value }, inputs_refs: [staleRef],
+          output: { status: "ok", value: 4, unit: "百分点", details: {} } };
+      r.calcs.push(stale, draft);
+      const active = [finalPe.calculation_id];
+      const valuation = { ...r.valuation, calculation_ids: active, standard_columns: r.valuation.standard_columns as Record<string, string> };
+      const uses: [string, (dir: string) => void][] = [
+        ["估值阶段登记", dir => writeJson(path.join(dir, "stages", "valuation.json"),
+          { ...valuation, calculation_ids: [...active, draft.calculation_id] })],
+        ["报告阶段登记", dir => writeJson(path.join(dir, "stages", "report.json"), { calculation_ids: [draft.calculation_id] })],
+        ["报告正文引用", dir => fs.writeFileSync(path.join(dir, "report.md"), r.report + `估值对照 (${draft.calculation_id})\n`)],
+      ];
+      if (isPe) {
+        const peg: Calc = { calculation_id: "calc-1000000000000103", function: "peg", inputs: { pe: draft.output.value, cagr: 0.08 },
+          inputs_refs: [{ ref_type: "calculation", ref_id: draft.calculation_id }],
+          output: { status: "ok", value: 1.67, unit: "倍", details: {} } };
+        r.calcs.push(peg);
+        uses.push(["标准列间接引用", dir => writeJson(path.join(dir, "stages", "valuation.json"),
+          { ...valuation, standard_columns: { ...valuation.standard_columns, peg: peg.calculation_id } })]);
+      }
+      await t.test("只落盘的草稿不影响交付", (t) => {
+        const dir = write(r);
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        writeJson(path.join(dir, "stages", "valuation.json"), valuation);
+        const result = judgeGlobal(dir, HK);
+        assert.deepEqual(result.checks.filter(check => !check.pass), []);
+      });
+      for (const [name, use] of uses) {
+        await t.test(name, (t) => {
+          const dir = write(r);
+          t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+          writeJson(path.join(dir, "stages", "valuation.json"), valuation);
+          use(dir);
+          const result = judgeGlobal(dir, HK);
+          const failures = result.checks.filter(check => !check.pass);
+          assert.equal(failures.length, 1, JSON.stringify(failures));
+          assert.match(failures[0].name, /^近四季合计 \/ 同比/);
+          assert.ok(failures[0].detail.includes(stale.calculation_id));
+        });
+      }
+    });
+  }
+});

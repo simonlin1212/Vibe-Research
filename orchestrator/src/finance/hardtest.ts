@@ -17,10 +17,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Scenario, type Stage, makeConfig } from "../config.ts";
-import { complianceGate } from "../gate.ts";
+import { complianceGate, referencedIds } from "../gate.ts";
 import { readJsonIfExists, writeJson } from "../fsutil.ts";
 import { twNextDisclosure } from "./industry.ts";
 import { identityCheck } from "./identity.ts";
+import { calculationLineage, isYtdCalculation, listedCalculationIds, ytdReceiptProblem } from "./ytd_receipts.ts";
 import { shDate } from "../knowledge.ts";
 import type { Manifest } from "../merge.ts";
 import { loadProductConfig } from "../productConfig.ts";
@@ -1270,8 +1271,6 @@ const FX_PAIRS: Record<string, [string, string]> = { forward_pe: ["price_unit", 
 /** A 股专用口径(单季拆分 / 扣非年化 / 单季环比):港美股运行里不该出现 */
 const A_SHARE_ONLY_FNS = ["quarterize", "latest_quarter", "ttm_sum", "ttm_yoy", "qoq", "pe_deducted_annualized"];
 const BENCHMARK_KEY: Record<string, string> = { US: "usINX", HK: "hkHSI" };
-/** 港美股契约里按口径引用近四季合计 / 同比的估值计算 */
-const YTD_CONSUMERS = ["pe_ttm_from_parts", "forward_vs_ttm_judgement"];
 
 /**
  * G 组 · 港美股研究(真实运行 AAPL / 00700)。编排器的阶段校验已在运行中逐项拦过一遍;
@@ -1312,31 +1311,21 @@ export function judgeGlobal(d: string, want: { symbol: string; market: "US" | "H
   const asOf = String(pit?.extra?.as_of ?? "");
   const runDay = m?.started_at ? shDate(new Date(m.started_at)) : "";
   const pitEv = pit?.evidence ?? [];
-  const pitIds = new Set(pitEv.map((e) => e.id));
   const late = pitEv.filter((e) => !(String(e.as_of) <= asOf) || !(String(e.period).slice(-10) <= asOf));
   checks.push(ok("财务按公告日过滤:研究日 ≤ 运行日,每条公告日与期末 ≤ 研究日", pit?.status !== "failed" && /^\d{4}-\d{2}-\d{2}$/.test(asOf) && !!runDay && asOf <= runDay && pitEv.length > 0 && late.length === 0,
     `研究日 ${asOf || "无"} / 运行日 ${runDay || "无"} / ${pitEv.length} 条${late.length ? `,越界 ${late.slice(0, 3).map((e) => `${e.id}@${e.as_of}`).join(" ")}` : ""}`));
-  // 只看登记在 financials 的,以及估值按口径引用的(重试留下、没人用的草稿不算);被估值引用的必须登记(阶段 D 审查 P0)
-  const finIds = new Set(((readStage(d, "financials") ?? {}).calculation_ids as string[] | undefined) ?? []);
-  const referenced = new Set(calcs.filter((c) => YTD_CONSUMERS.includes(c.function)).flatMap((c) => c.inputs_refs.filter((r) => r.ref_type === "calculation").map((r) => r.ref_id)));
-  const ytd = calcs.filter((c) => (c.function === "ttm_from_ytd" || c.function === "ttm_yoy_from_ytd") && (finIds.has(c.calculation_id) || referenced.has(c.calculation_id)));
-  const endOf = (p: unknown) => `${String(p).slice(-10)}|${String(p)}`;
-  const ytdProblem = (c: (typeof calcs)[number]): string | null => {
-    const refs = c.inputs_refs.filter((r) => r.ref_type === "evidence").map((r) => r.ref_id);
-    if (!refs.length || refs.some((r) => !pitIds.has(r))) return "引了按公告日筛过以外的证据";
-    if (!finIds.has(c.calculation_id)) return "被引用却没登记在 financials";
-    const evs = refs.map((r) => evById.get(r)).filter((e): e is EvidenceItem => !!e);
-    const fields = [...new Set(evs.map((e) => e.field))];
-    if (fields.length !== 1) return `证据字段不唯一(${fields.join(",")})`;
-    const items = c.inputs?.cumulative;
-    if (!Array.isArray(items) || !items.length) return "累计值列表为空";
-    const off = (items as { period?: unknown; value?: unknown }[]).find((it) => !evs.some((e) => e.period === it?.period && numEq(e.value, it?.value)));
-    if (off) return `累计值 ${String(off?.period)}=${String(off?.value)} 不等于所引证据`;
-    const latest = pitEv.filter((e) => e.field === fields[0]).map((e) => e.period).sort((a, b) => endOf(a).localeCompare(endOf(b))).at(-1);
-    if (c.inputs?.end_period !== latest) return `截止期 ${String(c.inputs?.end_period)} 不是取到的最新一期 ${String(latest)}`;
-    return null;
-  };
-  const ytdBad = ytd.map((c) => [c.calculation_id, ytdProblem(c)] as const).filter(([, p]) => p);
+  // 从最终阶段登记、估值标准列和报告引用出发，沿计算链追溯 TTM。
+  const finIds = new Set(listedCalculationIds(readStage(d, "financials")?.calculation_ids));
+  const cols = (valuation.standard_columns as Record<string, unknown> | undefined) ?? {};
+  const roots = [...finIds,
+    ...listedCalculationIds(valuation.calculation_ids),
+    ...listedCalculationIds(Object.values(cols)).filter(id => id.startsWith("calc-")),
+    ...referencedIds(report).calculation,
+    ...listedCalculationIds(readStage(d, "report")?.calculation_ids),
+  ];
+  const used = calculationLineage(roots, new Map(calcs.map(c => [c.calculation_id, c])));
+  const ytd = calcs.filter(c => isYtdCalculation(c.function) && used.has(c.calculation_id));
+  const ytdBad = ytd.map(c => [c.calculation_id, ytdReceiptProblem(c, pit, finIds)] as const).filter(([, problem]) => problem);
   const roles = new Set(ytd.filter((c) => c.function === "ttm_from_ytd").flatMap((c) => c.inputs_refs.map((r) => evById.get(r.ref_id)?.field)).filter(Boolean));
   checks.push(ok("近四季合计 / 同比:累计值照抄按公告日筛过的证据、截止取最新、登记在财务阶段(营收、归母都做了)", ytd.length >= 3 && ytdBad.length === 0 && roles.has("revenue_cum") && roles.has("net_profit_parent_cum") && ytd.some((c) => c.function === "ttm_yoy_from_ytd"),
     `${ytd.length} 个;口径 ${[...roles].join(" / ")}${ytdBad.length ? `;${ytdBad.map(([id, p]) => `${id} ${p}`).join(";")}` : ""}`));
@@ -1361,7 +1350,6 @@ export function judgeGlobal(d: string, want: { symbol: string; market: "US" | "H
   }
   checks.push(ok("币种:不同则照抄汇率证据换算,相同则不传汇率", fxChecked > 0 && fxProblems.length === 0, fxProblems.join(";") || `核对 ${fxChecked} 个估值计算`));
 
-  const cols = (valuation.standard_columns as Record<string, unknown> | undefined) ?? {};
   const na = (k: string) => typeof cols[k] === "string" && String(cols[k]).startsWith("未获取");
   checks.push(ok("扣非 PE 与单季环比两格写未获取", na("pe_deducted_x4") && na("qoq"), `pe_deducted_x4=${String(cols.pe_deducted_x4)} / qoq=${String(cols.qoq)}`));
 
