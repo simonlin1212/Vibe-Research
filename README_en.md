@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow"></a>
-  <a href="CHANGELOG.md"><img alt="Source v2.3.2" src="https://img.shields.io/badge/source-v2.3.2-F35D2B"></a>
+  <a href="CHANGELOG.md"><img alt="Source v2.3.3" src="https://img.shields.io/badge/source-v2.3.3-F35D2B"></a>
   <img alt="Markets: CN, US, HK" src="https://img.shields.io/badge/markets-CN%20%7C%20US%20%7C%20HK-0b7285">
   <img alt="216 data endpoints" src="https://img.shields.io/badge/data-216%20endpoints-2f9e44">
   <img alt="AI: Claude Code, Codex, WorkBuddy, or a model API" src="https://img.shields.io/badge/AI-Claude%20Code%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20API-black">
@@ -229,7 +229,7 @@ Pushes are optional: system notifications (macOS, Linux) and Feishu, WeCom, or D
 
 The Event calendar lays out what is coming up for your watchlist and holdings over the next 7 / 30 / 90 days on one timeline, and every entry names its source:
 
-- A-shares: scheduled periodic-report dates, lock-up expiries (actual shares unlocked), and ex-dividend dates (cash per 10 shares, bonus and conversion shares). Reports past their scheduled date and still unpublished are listed separately.
+- A-shares: scheduled periodic-report dates, lock-up expiries (shares that can actually trade; when the total released differs, both are shown), and ex-dividend dates (cash per 10 shares, bonus and conversion shares). Reports past their scheduled date and still unpublished are listed separately.
 - US stocks: earnings dates (Nasdaq); dates that are only estimates are marked as estimated.
 - HK stocks: there is no per-stock event source available yet, and the page says so. The same goes for A-share ETFs, other funds, and bonds, which these sources do not cover.
 - Verdict deadlines, thesis review dates, and to-do due dates from your ledger sit on the same timeline; anything past its date and not yet handled is shown at the top.
@@ -571,14 +571,21 @@ npm run build --prefix desktop
 .venv/bin/python -m pytest .agents/skills/data-access/scripts/tests -q
 ```
 
-Latest local acceptance checks (December 26, 2026, v2.3.2, on macOS):
+Latest local acceptance checks (January 1, 2027, v2.3.3, on macOS):
+
+- Full backend suite: **1,391 tests, 1,383 passed, 8 skipped, 0 failed**. Desktop **360/360**, production build passed; frontend and backend type checks passed. Python: data access **979**, backtest **652** and calculation **383** all passed; mypy passed on 110 files.
+- Live fetches: spot GPU rent and its one-year history, the dragon-tiger board for 002212, lock-up expiries for 301578 and two other stocks, shareholder counts for 600519, and a dividend proposal for 603231. AAPL and 00700 financials are the same before and after the change. A source actually returning a boolean amount did not come up and is covered by offline tests only.
+- One independent GPT-6.2 Sol review (together with vibe-astock) found 2 P1 and 5 P2 issues, all fixed. One re-check of the fixes found 1 new P1 that the fixes had introduced, also fixed. The last two small changes were verified by us and not sent back for another review.
+- Not covered this round: a full deep-research run with a real model, or physical Windows hardware (Windows is covered by CI only).
+
+Previous release's local acceptance checks (December 26, 2026, v2.3.2, on macOS; historical record, excluded from this round's acceptance counts):
 
 - Full backend suite: **1,353 tests, 1,345 passed, 8 skipped, 0 failed**. Desktop **359/359**, production build passed; frontend and backend type checks passed. Python: data access **886**, backtest **652** and calculation **383** all passed; mypy passed on 110 files.
 - Live fetch: 600519's P/E history is the same before and after the change. A blank last-day P/E did not come up in real data and is covered by offline tests only.
 - #70 from the same batch was reviewed together with these in one independent GPT-6.2 Sol review: no issues in #68, #69 or #71; #70 had two P1 findings and is not part of this release.
 - Not covered this round: a full deep-research run with a real model, or physical Windows hardware (Windows is covered by CI only).
 
-Previous release's local acceptance checks (December 18, 2026, v2.3.1, on macOS; historical record, excluded from this round's acceptance counts):
+Earlier local acceptance checks (December 18, 2026, v2.3.1, on macOS; historical record, excluded from this round's acceptance counts):
 
 - Full backend suite: **1,351 tests, 1,343 passed, 8 skipped, 0 failed**. Desktop **355/355**, production build passed; frontend and backend type checks passed. Python: data access **864**, backtest **652** and calculation **383** all passed; mypy passed on 110 files.
 - Live fetches: with the system proxy pointed at a port that refuses connections, 301682 still got 19 rows from the Eastmoney backup through the direct retry; the P/E percentiles for AAPL, NVDA, 00700 and 09988 came out normally.
@@ -654,7 +661,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 The baseline is the [v1.2.0 release](https://github.com/simonlin1212/Vibe-Research/releases/tag/v1.2.0). All changes are listed in the [CHANGELOG](CHANGELOG.md).
 
-| Area | v1.2.0 | v2.3.2 |
+| Area | v1.2.0 | v2.3.3 |
 |---|---|---|
 | AI foundation | Bundled Codex Harness (Codex SDK 0.153.4) | No longer bundled; the three subscriptions call the official CLIs on the user's machine, and model APIs go straight to Chat Completions |
 | Codex subscription | Product-specific login (`.local/codex-home`) | The user's own Codex CLI signed in with `codex login` (ChatGPT account), on equal footing with Claude Code and WorkBuddy |

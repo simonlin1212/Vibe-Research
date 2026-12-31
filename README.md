@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow"></a>
-  <a href="CHANGELOG.md"><img alt="源码版本 v2.3.2" src="https://img.shields.io/badge/source-v2.3.2-F35D2B"></a>
+  <a href="CHANGELOG.md"><img alt="源码版本 v2.3.3" src="https://img.shields.io/badge/source-v2.3.3-F35D2B"></a>
   <img alt="市场：A 股、美股、港股" src="https://img.shields.io/badge/markets-CN%20%7C%20US%20%7C%20HK-0b7285">
   <img alt="216 个数据端点" src="https://img.shields.io/badge/data-216%20endpoints-2f9e44">
   <img alt="AI：Claude Code、Codex、WorkBuddy 或模型 API" src="https://img.shields.io/badge/AI-Claude%20Code%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20API-black">
@@ -230,7 +230,7 @@ K 线下面是「财报前瞻与复盘」（A 股、港股、美股都能看）�
 
 「事件日历」把自选和持仓接下来 7 / 30 / 90 天要发生的事排成一条时间轴，每条写明来源：
 
-- A 股：定期报告预约披露日、限售解禁（写实际解禁股数）、除权除息（每 10 股派息和送转）。过了预约日还没披露的单独列出。
+- A 股：定期报告预约披露日、限售解禁（写实际可流通的股数，和解除限售总量不一样时两个都写）、除权除息（每 10 股派息和送转）。过了预约日还没披露的单独列出。
 - 美股：财报日（Nasdaq）；只是预估的日子标「预估」。
 - 港股：目前没有可用的逐只事件来源，页面上写明没查。A 股的 ETF 等基金和债券也不在这几个来源里，同样写明没查。
 - 台账里写的裁决点到期日、论点复核日和待办到期日放进同一条时间轴；过了日子还没处理的放在最上面。
@@ -568,14 +568,21 @@ npm run build --prefix desktop
 .venv/bin/python -m pytest .agents/skills/data-access/scripts/tests -q
 ```
 
-最近本机验收记录（2026-12-26，v2.3.2，macOS）：
+最近本机验收记录（2027-01-01，v2.3.3，macOS）：
+
+- 后端全套 **1391 项：1383 通过、8 跳过、0 失败**；desktop **360/360**，生产构建通过；前后端类型检查通过。Python：取数层 **979**、回测 **652**、计算 **383** 全部通过，mypy 检查 110 个文件通过。
+- 实取：GPU 租金现货和近一年曲线、002212 龙虎榜、301578 等三只解禁、600519 股东户数、603231 分红预案；AAPL、00700 的财报数改前改后一致。来源真给出布尔金额的情况没碰到，只有离线测试覆盖。
+- GPT-6.2 Sol 独立审查一次（和 vibe-astock 一起）：2 条 P1、5 条 P2，都已改；改法复核一次，另指出改法引出的 1 条 P1，也已改。最后两处小改自己复验，没有再送审。
+- 本轮没有用真实模型跑完整深度研究，没有 Windows 实机（Windows 只靠 CI）。
+
+上一版本机验收记录（2026-12-26，v2.3.2，macOS；历史记录，不并入本轮验收）：
 
 - 后端全套 **1353 项：1345 通过、8 跳过、0 失败**；desktop **359/359**，生产构建通过；前后端类型检查通过。Python：取数层 **886**、回测 **652**、计算 **383** 全部通过，mypy 检查 110 个文件通过。
 - 实取：600519 的 PE 历史改前改后一致。末日 PE 为空的情况没碰到真实样本，只有离线测试覆盖。
 - 同一批的 #70 一起送 GPT-6.2 Sol 独立审查一次：#68、#69、#71 没有发现问题；#70 有两处 P1，本版没有合并。
 - 本轮没有用真实模型跑完整深度研究，没有 Windows 实机（Windows 只靠 CI）。
 
-上一版本机验收记录（2026-12-18，v2.3.1，macOS；历史记录，不并入本轮验收）：
+更早的本机验收记录（2026-12-18，v2.3.1，macOS；历史记录，不并入本轮验收）：
 
 - 后端全套 **1351 项：1343 通过、8 跳过、0 失败**；desktop **355/355**，生产构建通过；前后端类型检查通过。Python：取数层 **864**、回测 **652**、计算 **383** 全部通过，mypy 检查 110 个文件通过。
 - 实取：把系统代理指向连不上的端口再取 301682，东财备源直连重试后取回 19 条；AAPL、NVDA、00700、09988 的 PE 分位正常。
@@ -650,7 +657,7 @@ npm run build --prefix desktop
 
 对照基线为 [v1.2.0 发布说明](https://github.com/simonlin1212/Vibe-Research/releases/tag/v1.2.0)。完整变化见 [CHANGELOG](CHANGELOG.md)。
 
-| 方面 | v1.2.0 | v2.3.2 |
+| 方面 | v1.2.0 | v2.3.3 |
 |---|---|---|
 | AI 底座 | 内置 Codex Harness（Codex SDK 0.153.4） | 不再内置；三家订阅直接调用使用者本机的官方 CLI，模型 API 直接走 Chat Completions |
 | Codex 订阅 | 产品专用登录（`.local/codex-home`） | 使用者自己 `codex login`（ChatGPT 账号）的 Codex CLI，与 Claude Code、WorkBuddy 同级 |
