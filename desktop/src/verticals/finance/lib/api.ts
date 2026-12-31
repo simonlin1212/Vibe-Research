@@ -417,7 +417,10 @@ export function gpuForwardOf(e: { evidence: Evidence[]; errors: unknown[] }): Gp
 }
 
 async function gpuRentOf(refresh = false): Promise<GpuRentData> {
-  const e = (await backend.fetch("gpu_rent_thermometer", { refresh })).envelope;
+  return gpuRentView((await backend.fetch("gpu_rent_thermometer", { refresh })).envelope);
+}
+
+export function gpuRentView(e: Envelope): GpuRentData {
   /**
    * 现货卡 = 曲线的最后一个点（取数层派生，见 industry._spot_from_history）⇒
    * 卡片上的数字与曲线末端**严格一致**。
@@ -457,21 +460,20 @@ async function gpuRentOf(refresh = false): Promise<GpuRentData> {
    * ⚠️ 三张卡各自成败：某一张拿不到就只少一条线，并把它自己的原因带出来。
    */
   const rawHist = (e.extra?.history ?? {}) as {
-    gpus?: GpuHistSeries[]; days?: number; source?: string; errors?: string[];
+    gpus?: (GpuHistSeries & { error?: string })[]; days?: number; source?: string; errors?: string[];
   };
-  const histGpus = Array.isArray(rawHist.gpus) ? rawHist.gpus : [];
+  // 取数层把失败原因写在 `error`，页面读 `err`
+  const histGpus: GpuHistSeries[] = (Array.isArray(rawHist.gpus) ? rawHist.gpus : [])
+    .map(({ error, ...g }) => (error ? { ...g, err: error } : g));
+  // 现货取失败的卡没有证据行（取数层只记原因），按曲线补一张带原因的卡，否则那张卡整张消失
+  for (const g of histGpus) {
+    if (g.err && !spot.some((s) => s.gpu === g.gpu)) spot.push({ gpu: g.gpu, err: g.err });
+  }
   const usable = histGpus.filter((g) => (g.points?.length ?? 0) > 0);
   const history = usable.length
     ? { gpus: histGpus, days: rawHist.days ?? 0 }
-    : {
-        // 一条线都没有：**说清楚为什么**，不给一条空曲线冒充"没有波动"
-        gpus: [{
-          gpu: "B200",
-          unavailable: true,
-          note: rawHist.errors?.length ? rawHist.errors.join("；") : "统计站这次没有返回可用序列",
-        } as GpuHistSeries],
-        days: 0,
-      };
+    // 一条线都没有：留着每张卡自己的原因，页面才说得清为什么，不给一条空曲线冒充"没有波动"
+    : { gpus: histGpus, days: 0 };
   const spanDays = Math.max(
     0,
     ...usable.map((g) => {
@@ -479,6 +481,11 @@ async function gpuRentOf(refresh = false): Promise<GpuRentData> {
       return pts.length > 1 ? Math.round((pts[pts.length - 1]![0] - pts[0]![0]) / 86400) : 0;
     }),
   );
+  // 只要远期取到了，信封顶层的 errors 就是空的，现货和曲线的失败原因在 extra 里
+  const extraErrors = Array.isArray(e.extra?.errors) ? e.extra.errors as unknown[] : [];
+  // 顶层的 errors 每条是 { source, endpoint, error, at }，extra 里的是字符串
+  const errorText = (x: unknown) => String((x as { error?: unknown } | null)?.error ?? x);
+  const errors = [...new Set([...e.errors, ...extraErrors, ...(rawHist.errors ?? [])].map(errorText))];
   const spanNote = usable.length ? `${usable.length} 张卡 · 覆盖 ${spanDays} 天` : "";
 
   return {
@@ -490,8 +497,8 @@ async function gpuRentOf(refresh = false): Promise<GpuRentData> {
     forward_source: "Kalshi 远期合约",
     spot: { gpus: spot },
     history,
-    forward: gpuForwardOf(e),
-    errors: e.errors.length ? e.errors.map((x) => String(x)) : null,
+    forward: gpuForwardOf({ evidence: e.evidence, errors }),
+    errors: errors.length ? errors : null,
   };
 }
 

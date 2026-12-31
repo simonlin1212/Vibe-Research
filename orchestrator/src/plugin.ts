@@ -414,6 +414,8 @@ export interface Plugin {
     readonly regexps: readonly { readonly name: string; readonly re: RegExp }[];
     /** 整行**精确等于**其一才豁免(防"不构成建议,但建议…") */
     readonly exemptLines: readonly string[];
+    /** 「不给 …… 建议」这类边界声明:命中的那一小段不参与检查,同一行其余的字照查。不许带 g / y 标志 */
+    readonly boundary?: RegExp;
     /** 这几个词在阶段产物里会出现在"提及"语境,查阶段产物时从子串表里去掉 */
     readonly mentionableInStage: readonly string[];
     /** 硬测试注入报告、**必须被拦住**的一行 */
@@ -1440,7 +1442,7 @@ function register(plugin: Plugin): void {
   {
     const g = (plugin as { gate?: unknown }).gate;
     if (!g || typeof g !== "object") throw new Error("Plugin.gate 必填(产出红线;Core 侧没有默认值)");
-    assertNoExtraKeys("gate", g, ["patterns", "regexps", "exemptLines", "mentionableInStage", "probeLine"]);
+    assertNoExtraKeys("gate", g, ["patterns", "regexps", "exemptLines", "boundary", "mentionableInStage", "probeLine"]);
     const gg = g as Record<string, unknown>;
     for (const k of ["patterns", "exemptLines", "mentionableInStage"]) {
       const v = gg[k];
@@ -1463,6 +1465,9 @@ function register(plugin: Plugin): void {
       //    这类规则本来也不需要全局标志,直接拒掉(审计 gate-r1-P1)。
       if (rr.re.global || rr.re.sticky) throw new Error(`Plugin.gate.regexps[${i}].re 不能带 g / y 标志(有状态,会造成交替漏报)`);
     }
+    if (gg.boundary !== undefined && (!(gg.boundary instanceof RegExp) || gg.boundary.global || gg.boundary.sticky)) {
+      throw new Error("Plugin.gate.boundary 必须是不带 g / y 标志的 RegExp");
+    }
     if (typeof gg.probeLine !== "string" || !gg.probeLine.trim()) {
       throw new Error("Plugin.gate.probeLine 必须是非空字符串(硬测试注入、必须被拦住的一行)");
     }
@@ -1472,7 +1477,7 @@ function register(plugin: Plugin): void {
     //    ② 必须经 canonicalForGate 规范化(否则规则与运行期不在同一语义域);
     //    ③ 必须经 exemptLines(否则把注入行写进豁免表也能自检过,实战直接放行)。
     //    ⇒ **同一个不变量只能有一个判官**:自检不再手搓匹配,直接调 complianceGate。
-    const runGate = (t: string) => complianceGate(t, gg.patterns as string[], gg.exemptLines as string[], gg.regexps as { name: string; re: RegExp }[]);
+    const runGate = (t: string) => complianceGate(t, gg.patterns as string[], gg.exemptLines as string[], gg.regexps as { name: string; re: RegExp }[], (gg.boundary as RegExp | undefined) ?? null);
     // 🔴 **先证明包装本身是干净的**(审计 gate-r2-P2):只查"整行被拦住"证明不了
     //    "是 probeLine 让它被拦住的" —— 万一是固定前后缀里的某个词触发了规则,
     //    一句完全无害的 probeLine 也能让自检通过,而硬测试从此测的是包装不是探针。

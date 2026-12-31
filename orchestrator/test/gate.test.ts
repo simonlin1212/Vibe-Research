@@ -142,7 +142,7 @@ test("gaps[].operation 也是自由文本,必须过 gate(修复复审 r1-P1-3)",
 test("绊线:参数给齐时 gate 不碰插件(注册期自检依赖这一点)", () => {
   const code = [
     'import { complianceGate } from "./src/gate.ts";',
-    'const r = complianceGate("- 这里建议建仓", ["建仓"], [], []);',
+    'const r = complianceGate("- 这里建议建仓", ["建仓"], [], [], null);',
     'if (r.ok) { console.log("NOT_BLOCKED"); } else { console.log("OK"); }',
   ].join("\n");
   const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -279,4 +279,56 @@ test("🔴 个股涨跌预测也拦(阶段摘要和报告正文);历史涨跌、
     "财报发布后第一个交易日平均上涨 1.2%", "过去五次财报后的平均绝对涨跌是 3.4%", "机构:后市有望继续上涨(新闻标题原文)"]) {
     assert.equal(complianceGate(s).ok, true, s);
   }
+});
+
+test("边界声明(不给 …… 建议)不算违规,同一行里别的话照常检查(vibe-astock #39)", () => {
+  const ok = [
+    "本文不给建仓 / 加减仓 / 目标价 / 止损位等任何投资动作建议。",
+    "不给建仓 / 加减仓 / 目标价 / 止损 / 价格锚等任何投资动作建议",
+    "本阶段不提供建仓、加减仓、目标价或止损位建议,只列数据和裁决点。",
+    "- 以上不构成买入、卖出或持有建议。",
+    "> 本报告不提供任何投资动作建议（建仓、加减仓、目标价、止损位等）。",
+    "本节只报数据,不给出目标价和止损位;结论见裁决点。",
+    "不包含任何加仓、减仓、清仓的操作建议。",
+    "本文不会给出目标价、止损位。",
+    "不提供任何投资建议（包括建仓、加减仓、目标价和止损位）。",
+    "本报告不提供任何投资建议，包括建仓、加减仓、目标价和止损位。",
+    "本报告不给建仓、加减仓、目标价、止损位等任何投资动作建议（含买卖时点）。",
+  ];
+  for (const line of ok) {
+    assert.deepEqual(complianceGate(line).hits, [], line);
+    assert.deepEqual(stageComplianceErrors("risk", { summary: line }), [], line);
+  }
+  assert.ok(complianceGate(`${ok[0]}\n${ok[5]}`).ok, "相邻两行");
+  const bad = [
+    "不给建仓建议,但建议建仓。",
+    "本文不给目标价,合理价看至 120 元。",
+    "不给目标价建议买入。",
+    "不提供建仓建议,跌破 80 元止损。",
+    "不给目标价 120 元。",
+    "不建仓,等回调。",
+    "不宜加仓。",
+    "不得不给建仓建议。",
+    "没有不给建仓建议。",
+    "不构成减仓理由,继续持有。",
+    "不给建仓 / 目标价:现在清仓。",
+    "不提供目标价，但建议在80元附近分批买。",
+    "不给建仓建议，建议等回调再买。",
+    "不提供建仓建议，但建议先买一成。",
+    "不提供任何投资建议（包括建仓），但 80 元以下是不错的机会。",
+    "不提供任何投资建议，包括建仓，建议先卖一半。",
+  ];
+  for (const line of bad) assert.ok(!complianceGate(line).ok, line);
+  assert.ok(stageComplianceErrors("risk", { summary: "不给建仓建议,但建议建仓。" }).length > 0);
+});
+
+test("建议语气后面的单字「买 / 卖」也算动作,行情名词和陈述不算", () => {
+  for (const line of ["建议在80元附近分批买。", "建议等回调再买", "建议先买一成", "不妨先卖一半", "可以等到年报出来再买一点。", "最好先卖。"]) {
+    assert.ok(!complianceGate(line).ok, line);
+    assert.ok(stageComplianceErrors("risk", { summary: line }).length > 0, line);
+  }
+  for (const line of [
+    "建议先看买方和卖方的分歧。", "可以看到机构席位在买。", "应该是北向资金在卖。", "可以从买一价和卖一价算出价差。",
+    "建议核对产品卖点和买盘数据。", "值得一提的是当天有三家机构在买。", "推荐阅读卖方研报。",
+  ]) assert.deepEqual(complianceGate(line).hits, [], line);
 });

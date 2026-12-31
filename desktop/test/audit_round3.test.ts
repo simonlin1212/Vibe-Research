@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { api, ApiError, gpuForwardOf, SAVED_REFRESH_FAILED } from "../src/verticals/finance/lib/api.ts";
-import { backend, type Evidence } from "../src/verticals/finance/lib/backend.ts";
+import { api, ApiError, gpuForwardOf, gpuRentView, SAVED_REFRESH_FAILED } from "../src/verticals/finance/lib/api.ts";
+import { backend, type Envelope, type Evidence } from "../src/verticals/finance/lib/backend.ts";
 import type { HoldingsView } from "../src/verticals/finance/lib/holdings.ts";
 
 // Codex 审计第三轮（2026-10-10）前端金融页那几条的回归测试
@@ -104,5 +104,24 @@ test("C8 GPU 远期：取到的最低档和概率要显示；没报价、取失�
   const page = src("pages/Signals.tsx");
   assert.ok(page.includes(") : fw?.lowest ? ("), "页面有最低档这一支");
   assert.ok(page.includes("这次的取数结果里没有远期这一项。"), "什么都没有时说明，不留空白");
-  assert.ok(src("lib/api.ts").includes("forward: gpuForwardOf(e),"));
+});
+
+test("GPU 租金取数失败时：每张卡都在、带原因，页面顶部也有（vibe-astock #37）", () => {
+  const env = (gpus: unknown[], evidence: Evidence[], errors: string[]): Envelope => ({
+    script: "gpu_rent_thermometer", symbol: "B200", market: "US", status: "partial", fetched_at: "2026-12-26T00:00:00Z", primary_source: null, used_sources: [],
+    evidence, errors: [], missing: [], extra: { errors, history: { gpus, days: 365, errors: errors.filter((x) => !x.startsWith("forward:")) } },
+  });
+  const down = gpuRentView(env([{ gpu: "B200", error: "500.farm HTTP 403" }, { gpu: "H100 SXM", error: "500.farm HTTP 403" }], [], ["B200: 500.farm HTTP 403", "H100 SXM: 500.farm HTTP 403", "forward: HTTP 502"]));
+  assert.deepEqual(down.spot.gpus, [{ gpu: "B200", err: "500.farm HTTP 403" }, { gpu: "H100 SXM", err: "500.farm HTTP 403" }]);
+  assert.deepEqual(down.history.gpus.map((g) => g.err), ["500.farm HTTP 403", "500.farm HTTP 403"]);
+  assert.deepEqual(down.errors, ["B200: 500.farm HTTP 403", "H100 SXM: 500.farm HTTP 403", "forward: HTTP 502"], "现货和曲线是同一个原因,只说一次");
+  assert.deepEqual(down.forward, { err: "HTTP 502" });
+  const spot = { ...evd("gpu_spot_median_usd_per_gpu_hr", 7.5, "B200"), note: "gpu=B200;available_gpus=189;total_gpus=427" };
+  const partial = gpuRentView(env([{ gpu: "B200", points: [[0, 7], [86400, 7.5]] }, { gpu: "H100 SXM", error: "超时" }], [spot], ["H100 SXM: 超时"]));
+  assert.deepEqual(partial.spot.gpus.map((g) => [g.gpu, g.median ?? g.err]), [["B200", 7.5], ["H100 SXM", "超时"]]);
+  const fine = gpuRentView(env([{ gpu: "B200", points: [[0, 7]] }], [spot], []));
+  assert.equal(fine.errors, null);
+  // 现货和远期全部失败时，原因在信封顶层，是对象不是字符串
+  const dead = gpuRentView({ ...env([], [], []), errors: [{ source: "500.farm", endpoint: "gpu_rent_thermometer", error: "IndustryError: GPU 租金现货与远期全部失败", at: "2026-12-31" }] } as Envelope);
+  assert.deepEqual(dead.errors, ["IndustryError: GPU 租金现货与远期全部失败"]);
 });

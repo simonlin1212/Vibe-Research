@@ -95,15 +95,27 @@ def test_tw_monthly_revenue_all_fail_and_stale(monkeypatch):
         industry.tw_monthly_revenue("2383", now=NOW)
 
 
-# ---------- 500.farm(Prometheus 代理)响应构造器 ----------
+# ---------- 500.farm(Grafana 查询口)响应构造器 ----------
+def _frame(times, values, **labels):
+    return {"schema": {"refId": "A", "fields": [{"name": "Time", "type": "time"}, {"name": "Value", "type": "number", "labels": labels}]},
+            "data": {"values": [times, values]}}
+
+
 def _farm(values):
-    """values = [[unix秒, "价格字符串"], ...];传 [] 表示"统计站没有这个型号的序列"。"""
-    return {"data": {"result": ([{"values": values}] if values else [])}}
+    """values = [[unix秒, 价格], ...];传 [] 表示"统计站没有这个型号的序列"(实测:一个 values 为空的帧)。"""
+    empty = {"schema": {"refId": "A", "fields": []}, "data": {"values": []}}
+    return {"results": {"A": {"status": 200, "frames": [_frame([t * 1000 for t, _ in values], [v for _, v in values]) if values else empty]}}}
 
 
 def _farm_count_body(available, total):
-    return {"data": {"result": [{"metric": {"rented": "no"}, "value": [0, str(available)]},
-                                {"metric": {"rented": "any"}, "value": [0, str(total)]}]}}
+    return {"results": {"A": {"status": 200, "frames": [_frame([0], [total], rented="any"), _frame([0], [available], rented="no"),
+                                                        _frame([0], [total - available], rented="yes")]}}}
+
+
+def _patch_http(monkeypatch, fake):
+    """Kalshi 走 GET,500.farm 走 POST(查询式在请求体里):同一个假函数接两条路,把查询式拼进 url 供它分辨。"""
+    monkeypatch.setattr(industry, "http_get", fake)
+    monkeypatch.setattr(industry, "http_post", lambda url, json_body=None, **k: fake(f"{url}?{json_body['queries'][0]['expr']}", **k))
 
 
 def test_gpu_rent_three_way_and_mapper(monkeypatch):
@@ -119,14 +131,14 @@ def test_gpu_rent_three_way_and_mapper(monkeypatch):
             if "A100" in url:
                 return R(200, _farm([]), raw="raw/a100.json")          # 统计站无该型号序列
             if "H100" in url:
-                return R(200, _farm([[1000, "2.5"], [86400, "2.66"]]), raw="raw/h100.json")
-            return R(200, _farm([[1000, "6.0"], [86400, "NaN"], [172800, "6.4"]]), raw="raw/b200.json")
+                return R(200, _farm([[1000, 2.5], [86400, 2.66]]), raw="raw/h100.json")
+            return R(200, _farm([[1000, 6.0], [86400, None], [172800, 6.4]]), raw="raw/b200.json")
         return R(200, kalshi, raw="raw/kalshi.json")
 
-    monkeypatch.setattr(industry, "http_get", fake_get)
+    _patch_http(monkeypatch, fake_get)
     g = industry.gpu_rent_thermometer(now=NOW)
 
-    # 曲线：NaN 被丢掉（它一旦进 JSON,下游序列化会整条端点失败）
+    # 曲线：空值被丢掉（NaN 一旦进 JSON,下游序列化会整条端点失败）;毫秒换回秒
     b_hist = g["history"][0]
     assert b_hist["gpu"] == "B200" and b_hist["n_points"] == 2 and b_hist["dropped"] == 1
     assert b_hist["points"][-1] == [172800, 6.4]
@@ -166,11 +178,11 @@ def test_gpu_rent_three_way_and_mapper(monkeypatch):
 
 def test_gpu_rent_failure_modes(monkeypatch):
     # 曲线全失败 + Kalshi ticker 全不可解析 → 抛(两边都没东西才算真失败)
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(500, "boom") if "500.farm" in url else R(200, {"markets": [{"ticker": "WEIRD"}]}))
+    _patch_http(monkeypatch, lambda url, **k: R(500, "boom") if "500.farm" in url else R(200, {"markets": [{"ticker": "WEIRD"}]}))
     with pytest.raises(industry.IndustryError, match="全部失败"):
         industry.gpu_rent_thermometer(now=NOW)
     # 曲线 429 但远期正常 → 不抛,mapper partial **出声**
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(429, "rate limited") if "500.farm" in url else R(200, {"markets": [{"ticker": "KXB200MS-26SEP-3", "last_price": 50}]}))
+    _patch_http(monkeypatch, lambda url, **k: R(429, "rate limited") if "500.farm" in url else R(200, {"markets": [{"ticker": "KXB200MS-26SEP-3", "last_price": 50}]}))
     g = industry.gpu_rent_thermometer(now=NOW)
     m = mappers_industry.gpu_rent_thermometer_map(g, _ctx())
     assert m["status"] == "partial" and "429" in m["degraded"]
@@ -178,7 +190,7 @@ def test_gpu_rent_failure_modes(monkeypatch):
     # 🔴 曲线的失败原因要带到 extra 里 —— 界面上少一条线,总得有地方说为什么
     assert m["extra"]["history"]["errors"] and "429" in m["extra"]["history"]["errors"][0]
     # 返回了序列但一个点都解析不出 = 上游契约变了,是 error 不是 unavailable
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(200, _farm([[1, "NaN"], [2, "Inf"]])) if "500.farm" in url else R(200, {"markets": []}))
+    _patch_http(monkeypatch, lambda url, **k: R(200, _farm([[1, "NaN"], [2, "Inf"]])) if "500.farm" in url else R(200, {"markets": []}))
     g2 = industry.gpu_rent_thermometer(now=NOW)
     assert "无一个点可解析" in g2["history"][0]["error"] and "error" in g2["spot"][0]
 
@@ -289,7 +301,7 @@ def test_farm_spot_derivation_contract_errors_and_isolation(monkeypatch):
             return R(200, _farm([[5, "6.0"], [10, "6.4"]]))
         return R(200, {"markets": [{"ticker": "KXB200MS-26OCT-2", "last_price": 40}, {"ticker": "KXB200MS-26SEP-3", "yes_bid": 60, "yes_ask": 70}, {"ticker": "KXB200MS-26SEP-5", "last_price": 20}]})
 
-    monkeypatch.setattr(industry, "http_get", fake)
+    _patch_http(monkeypatch, fake)
     g = industry.gpu_rent_thermometer(now=NOW)
     assert g["spot"][0]["median_usd_per_gpu_hr"] == 6.4
     # 挂单卡数拿不到：字段是 None，但这张卡照样有价（它是配角，不能拖垮主角）
@@ -305,7 +317,7 @@ def test_farm_spot_derivation_contract_errors_and_isolation(monkeypatch):
     assert fw["period"] == "2026-09-01..2026-09-30" and "contract_month=2026-09" in fw["note"] and "折旧参考线" in fw["note"]
     assert all("读法:" in e["note"] for e in m["evidence"])
     # 统计站返回空序列 = 市场状态(unavailable),不是故障;Kalshi 顶层字段缺失 = 契约错
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(200, _farm([])) if "500.farm" in url else R(200, {}))
+    _patch_http(monkeypatch, lambda url, **k: R(200, _farm([])) if "500.farm" in url else R(200, {}))
     g3 = industry.gpu_rent_thermometer(now=NOW)
     assert g3["spot"][0]["unavailable"] is True and "缺少 markets" in g3["forward"]["error"]
     # Kalshi 抛异常 + 曲线正常 → 不抛,partial
@@ -313,7 +325,7 @@ def test_farm_spot_derivation_contract_errors_and_isolation(monkeypatch):
         if "kalshi" in url:
             raise TimeoutError("slow")
         return R(200, _farm([[1, "7.0"]]))
-    monkeypatch.setattr(industry, "http_get", fake2)
+    _patch_http(monkeypatch, fake2)
     g4 = industry.gpu_rent_thermometer(now=NOW)
     assert "TimeoutError" in g4["forward"]["error"] and mappers_industry.gpu_rent_thermometer_map(g4, _ctx())["status"] == "partial"
 
@@ -321,19 +333,43 @@ def test_farm_spot_derivation_contract_errors_and_isolation(monkeypatch):
 # ---------- Codex industry-r2 补的用例 ----------
 def test_r2_point_isolation_contract_month_fullmatch_and_tz(monkeypatch):
     # 单个坏点不击穿整条曲线;全坏才是契约错
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(200, _farm([[1, "bad"], [2, "8.0"]])) if "500.farm" in url else R(200, {"markets": []}))
+    _patch_http(monkeypatch, lambda url, **k: R(200, _farm([[1, "bad"], [2, "8.0"]])) if "500.farm" in url else R(200, {"markets": []}))
     g = industry.gpu_rent_thermometer(now=NOW)
     assert g["history"][0]["n_points"] == 1 and g["history"][0]["dropped"] == 1 and g["spot"][0]["median_usd_per_gpu_hr"] == 8.0
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(200, _farm([[1, "bad"]])) if "500.farm" in url else R(200, {"markets": []}))
+    _patch_http(monkeypatch, lambda url, **k: R(200, _farm([[1, "bad"]])) if "500.farm" in url else R(200, {"markets": []}))
     g2 = industry.gpu_rent_thermometer(now=NOW)
     assert "无一个点可解析" in g2["history"][0]["error"]
     # 合约月严格整体匹配
     assert industry._contract_month("26SEP") == "2026-09" and industry._contract_month("26SEPT") is None and industry._contract_month("26SEPXYZ") is None and industry._contract_month("") is None
     # GPU 快照日期按 UTC+8:UTC 08-23 17:00 = 本地 08-24
-    monkeypatch.setattr(industry, "http_get", lambda url, **k: R(200, _farm([[1, "7.0"]])) if "500.farm" in url else R(200, {"markets": []}))
+    _patch_http(monkeypatch, lambda url, **k: R(200, _farm([[1, "7.0"]])) if "500.farm" in url else R(200, {"markets": []}))
     g3 = industry.gpu_rent_thermometer(now=datetime(2026, 8, 23, 17, 0, tzinfo=timezone.utc))
     assert g3["checked_at"] == "2026-08-24" and g3["checked_tz"] == "Asia/Shanghai"
     assert mappers_industry.gpu_rent_thermometer_map(g3, _ctx())["extra"]["checked_tz"] == "Asia/Shanghai"
     # naive datetime 当 UTC
     g4 = industry.gpu_rent_thermometer(now=datetime(2026, 8, 23, 17, 0))
     assert g4["checked_at"] == "2026-08-24"
+
+
+def test_farm_query_goes_through_the_panel_endpoint_and_reports_contract_changes(monkeypatch):
+    """2026-12 起数据源直连代理一律 403,改走面板自己用的 /api/ds/query;查询报错、结构变了都要出声,不能当成没有序列。"""
+    sent = []
+
+    def post(url, json_body=None, **k):
+        sent.append((url, json_body["queries"][0]))
+        return R(200, body)
+
+    monkeypatch.setattr(industry, "http_post", post)
+    body = _farm([[86400, 6.4]])
+    assert industry._farm_history("B200")["points"] == [[86400, 6.4]]
+    url, query = sent[0]
+    assert url.endswith("/api/ds/query") and query["range"] is True and query["instant"] is False
+    assert 'gpu_name="B200"' in query["expr"] and query["datasource"]["uid"] and query["intervalMs"] == 86400_000
+    body = _farm_count_body(189, 427)
+    assert industry._farm_count("B200") == {"available": 189, "total": 427}
+    assert sent[1][1]["instant"] is True and sent[1][1]["range"] is False
+    for body, reason in (({"results": {"A": {"error": "bad query", "frames": []}}}, "查询失败"), ({"results": {}}, "结构不对"), ({"data": {}}, "结构不对"), ([], "结构不对"),
+                         ({"results": {"A": {"frames": [{"schema": {}, "data": {"values": [[1000, 2000], [6.4]]}}]}}}, "对不上")):
+        got = industry._farm_history("B200")
+        assert reason in got["error"] and "unavailable" not in got
+        assert industry._farm_count("B200") is None

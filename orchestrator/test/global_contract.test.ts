@@ -348,7 +348,7 @@ test("港美股最新累计期缺金额时不接受旧期的近四季合计或�
     const yoy = { ...stale, function: "ttm_yoy_from_ytd", calculation_id: "calc-yoy0000000000001" };
     const latest = ttm();
     const check = (rows: Ev[], records: Rec[], period: string) => {
-      const pit = { status: "partial", extra: { latest_cum_period: period } };
+      const pit = { status: "partial", evidence: rows, extra: { latest_cum_period: period } };
       const run = view(rows, records, { global_financials_pit: pit }, region);
       const output = so("financials", records.map(r => r.calculation_id));
       return FINANCE_STAGE_VALIDATORS.financials?.({ stage: "financials", run, output }) ?? [];
@@ -356,6 +356,9 @@ test("港美股最新累计期缺金额时不接受旧期的近四季合计或�
     assert.equal(check(history, [stale, yoy], P.q1fy26).length, 2);
     assert.deepEqual(check(NP, [latest], P.q1fy26), []);
     assert.deepEqual(check(history, [stale], P.fy25), []);
+    // 金额抄错一点点:报告阶段要求完全一致,财务阶段就得拦下来让模型重算,否则到报告才拒绝、已经没法补登记
+    const off = ttm({ cumulative: list(NP).map((x, i, all) => i === all.length - 1 ? { ...x, value: Number(x.value) + 1 } : x) });
+    assert.match(check(NP, [off], P.q1fy26).join("\n"), /找不到同期同值/);
   }
 });
 

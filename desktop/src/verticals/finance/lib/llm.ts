@@ -93,6 +93,19 @@ export async function chatStream(
   return { content, trace: [], rounds: 1 };
 }
 
+/**
+ * 产品自己写的任务(提炼要点、复盘、审记录):任务说明和页面数据放一段,问题里只留一句固定的话。
+ * 🔴 后端只按「问题」那一段判断用户是不是点名了资料库里的资料。任务说明里的赛道名、「要点」「指数」这些词放进问题,
+ *    会撞上资料文件名,把无关资料带进来,回答没有引用它们,整轮被拒(vibe-astock #38)。别用 `chatStream` 发产品自己写的提示词。
+ */
+export function pageTaskMessage(task: string, data: string): string {
+  return `【当前页面的数据】\n${data}\n\n【任务说明】\n${task}\n\n【问题】\n请照上面说的做，只依据上面给出的这些。`;
+}
+
+export function runPageTask(task: string, data: string, handlers: ChatHandlers = {}, signal?: AbortSignal): Promise<ChatResult> {
+  return chatStream([{ role: "user", content: pageTaskMessage(task, data) }], "", handlers, signal);
+}
+
 export function chat(messages: ChatMsg[], context: string): Promise<ChatResult> {
   return chatStream(messages, context);
 }

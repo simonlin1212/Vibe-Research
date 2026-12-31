@@ -121,16 +121,19 @@ export function disclosureEvents(symbol: string, env: unknown, from: string, to:
 export function lockupEvents(symbol: string, env: unknown, from: string, to: string, nameOf: Named): CalendarEvent[] {
   const out: CalendarEvent[] = [];
   const seen = new Set<string>();
+  const released = new Map<string, number | null>();   // 解除限售总量:取数时排在同一批的实际可流通之前
   for (const e of evsOf(env)) {
+    if (e.field === "lockup_released_shares") released.set(str(e.record_key), numOf(e.value));
     if (e.field !== "lockup_able_shares" || !isDay(e.period) || e.period < from || e.period > to) continue;
     const type = str(e.note).replace(/^(待解禁|历史解禁)[:：]/, "");
     const key = `${e.period}|${type}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const n = numOf(e.value);
+    const all = released.get(str(e.record_key));
     out.push({
       date: e.period, kind: "lockup", symbol, name: nameOf(symbol), title: "限售股解禁",
-      detail: [n == null ? "实际解禁数量:没取到" : `实际解禁 ${fmtNum(n)} 万股`, ...(type ? [`类型:${type}`] : [])],
+      detail: [n == null ? "实际解禁数量:没取到" : `实际解禁 ${fmtNum(n)} 万股`, ...(all != null && all !== n ? [`解除限售共 ${fmtNum(all)} 万股`] : []), ...(type ? [`类型:${type}`] : [])],
       source: "东方财富 · 限售解禁", fetched_at: e.fetched_at ?? null,
     });
   }

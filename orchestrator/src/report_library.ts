@@ -9,6 +9,7 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 import mammoth from "mammoth";
@@ -16,11 +17,13 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { atomicWrite, NOFOLLOW_FLAG } from "./fsutil.ts";
 import { currentPlugin } from "./plugin.ts";
-import { splitPageContext } from "./page_context.ts";
+import { isPageTask, splitPageContext } from "./page_context.ts";
 
 export const REPORT_MAX_BYTES = 25 * 1024 * 1024;
 export const REPORT_MAX_TEXT_CHARS = 1_000_000;
 export const REPORT_CONTEXT_MAX_CHARS = 12_000;
+/** 一次检索最多给出几份资料 */
+const REPORT_SEARCH_MAX = 20;
 const REPORT_ID_RE = /^[0-9a-f]{32}$/;
 // 3:主体代码提取扩到 4 / 9 开头的号段。改了提取规则就要升版本,否则旧索引里的资料永远识别不出来(Codex r25 P2)
 const REPORT_INDEX_VERSION = 3;
@@ -140,10 +143,13 @@ function clampText(text: string): { text: string; truncated: boolean } {
   return { text: clean.slice(0, REPORT_MAX_TEXT_CHARS), truncated: true };
 }
 
+/** PDF.js 自带的字符映射表。不给的话,没嵌入字体、用 GBK-EUC-H 这类预定义映射的中文会整段丢失,而且不报错 */
+const PDF_CMAPS = `${path.join(path.dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json")), "cmaps")}/`;
+
 async function extractPdf(buf: Buffer): Promise<Extracted> {
   let task: ReturnType<typeof getDocument> | null = null;
   try {
-    task = getDocument({ data: new Uint8Array(buf), useSystemFonts: true, disableFontFace: true });
+    task = getDocument({ data: new Uint8Array(buf), useSystemFonts: true, disableFontFace: true, cMapUrl: PDF_CMAPS, cMapPacked: true });
     const doc = await task.promise;
     const chunks: string[] = [];
     let bodyChars = 0;
@@ -463,7 +469,7 @@ function* searchReportSteps(dataRoot: string, query: string, opts: ReportSearchO
   const allowed = opts.reportIds ? new Set(opts.reportIds) : null;
   const verified = new Set<string>();
   // 非有限参数回到默认条数，不能让 NaN 静默清空召回结果。
-  const limit = Math.trunc(Math.min(Math.max(Number.isFinite(opts.limit) ? opts.limit! : 5, 1), 20));
+  const limit = Math.trunc(Math.min(Math.max(Number.isFinite(opts.limit) ? opts.limit! : 5, 1), REPORT_SEARCH_MAX));
   const ranked: { rec: ReportRecord; text: string; score: number }[] = [];
   for (const rec of listReports(dataRoot)) {
     yield;
@@ -766,6 +772,19 @@ function subjectMentioned(rawMessage: string, normMessage: string, subject: Titl
 }
 
 /**
+ * 问题里提到的这个词是「主题」还是「某份资料的主体」。`named` = 文件名里带这个词的资料。
+ * 主题式文件名(「AI算力周观察」「固态电池专题」)切出来的词就是日常用语,库一大,随口一句「AI 今天如何」会把上百份资料
+ * 都算成被点名(vibe-astock #40)。⇒ 份数超过一次检索给得出的上限、又不是集中在同一个代码上的,不当点名。
+ * 同一家公司攒了几十份资料(多数登记着同一个代码)仍算主体,照常召回。
+ */
+function isTopicWord(named: readonly ReportRecord[]): boolean {
+  if (named.length <= REPORT_SEARCH_MAX) return false;
+  const count = new Map<string, number>();
+  for (const r of named) for (const s of new Set(r.symbols)) count.set(s, (count.get(s) ?? 0) + 1);
+  return Math.max(0, ...count.values()) * 2 < named.length;
+}
+
+/**
  * 主体代码是否出现在消息里。
  * 纯数字代码:前后不能再接数字。字母代码:**只认大写整词**(`ON` / `$ON` / `ON.XX` / `前缀:ON`)——
  * 小写化后 on / it / for 都是普通英文单词,「focus on margins」会把 onsemi 的资料送去模型(Codex r6 P1)。
@@ -895,7 +914,7 @@ function quantifiedCount(question: string, rules: ReportRecallRules): number | n
 export function reportRecallPlan(dataRoot: string, message: string, rules: ReportRecallRules = {}): ReportRecallPlan | null {
   const { question, context } = splitPageContext(String(message ?? ""));
   const q = question.trim();
-  if (!q) return null;
+  if (!q || isPageTask(context)) return null;
   const explicit = intentRe(rules).test(q) || (rules.intent?.test(q) ?? false);
   const reports = listReports(dataRoot);
   const wantsAll = explicit && wantsAllRe(rules).test(q);
@@ -920,10 +939,21 @@ export function reportRecallPlan(dataRoot: string, message: string, rules: Repor
     for (const sym of hit) matchedSymbols.add(sym);
     return hit.length > 0;
   });
-  const hits = new Map<string, string[]>();
+  const bySubject = new Map<string, ReportRecord[]>();
   for (const r of reports) {
-    const matched = titleSubjects(r.name, stopwords).filter((t) => subjectMentioned(rawRest, normRest, t)).map((t) => t.text);
-    if (matched.length) hits.set(r.id, matched);
+    for (const t of titleSubjects(r.name, stopwords)) {
+      if (subjectMentioned(rawRest, normRest, t)) bySubject.set(t.text, [...(bySubject.get(t.text) ?? []), r]);
+    }
+  }
+  const hits = new Map<string, string[]>();
+  const addHits = (subject: string, named: readonly ReportRecord[]) => {
+    for (const r of named) hits.set(r.id, [...(hits.get(r.id) ?? []), subject]);
+  };
+  for (const [subject, named] of bySubject) if (!isTopicWord(named)) addHits(subject, named);
+  // 明说要资料库里的东西、又没有更具体的目标(「总结 AI 的所有资料」):主题词就是用户圈的范围,丢掉它会退回全库。
+  //   点了具体的主体就只认主体(「只看甲公司的资料,分析 AI 对它的影响」),不把主题那一大批并进来。
+  if (explicit && !byName.length && !bySymbol.length && !hits.size) {
+    for (const [subject, named] of bySubject) addHits(subject, named);
   }
   // 三类目标**取并集**:「比较宏观月报.md 与 300750 的结论」既点了文件名又给了代码,只取先命中的那类会漏掉另一份(Codex r11 P1)。
   //    reason 记优先级最高的那类(文件名 > 代码 > 主体词);打分查询里**键在前、问题在后**——检索只读前 500 字 / 80 词,

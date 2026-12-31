@@ -26,6 +26,14 @@ export function chatLengthProblem(raw: string): string | null {
   return null;
 }
 
+/**
+ * 产品自己写的页面任务(不是用户手打的问题):前端 llm.ts 的 `pageTaskMessage` 把任务说明单独放一段。
+ * 问题那一段只是一句固定的话,不是用户点名要资料,不召回资料库 —— 否则固定的话里恰好有某个文件名的主体词就会被带进来(vibe-astock #38)。
+ */
+export function isPageTask(context: string): boolean {
+  return context.includes("\n【任务说明】\n");
+}
+
 export function splitPageContext(raw: string): { question: string; context: string } {
   const i = raw.lastIndexOf(PAGE_QUESTION_MARK);
   if (i >= 0) return { question: raw.slice(i + PAGE_QUESTION_MARK.length), context: raw.slice(0, i) };

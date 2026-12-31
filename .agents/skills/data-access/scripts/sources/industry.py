@@ -17,12 +17,11 @@ import math
 import re
 import statistics
 import time
-import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sources._http import http_get
+from sources._http import http_get, http_post
 
 FINMIND = "https://api.finmindtrade.com/api/v4/data"
 TW_DEFAULT = "2383,6274,2368,3081"
@@ -161,12 +160,14 @@ def tw_monthly_revenue(tickers: str = TW_DEFAULT, years: int = 2, now: Optional[
             "checked_at": now_tw.strftime("%Y-%m-%d"), "checked_tz": "Asia/Taipei", "source": "FinMind TaiwanStockMonthRevenue(零鉴权)"}
 
 
-# ——— 近一年逐日中位（500.farm 的 Prometheus 查询代理，匿名可读；exporter 开源：
+# ——— 近一年逐日中位（500.farm 官方面板自己用的 Grafana 查询口，匿名可读；exporter 开源：
 # github.com/500farm/prometheus-vastai）。查询表达式与其官方面板同源。
 # 🔴 `rented="no"` = 当前**可租**的挂单；`quantile(0.5, …)` 是跨机型切片（机房 / 卡数段 / 认证）
 #    等权聚合 —— 这是「切片中位的中位」，**不是逐张挂单的精确中位**，文案一律称
 #    「分组统计后聚合的中位」，别写成「全市场挂单中位价」。
-FARM_BASE = "https://500.farm/vastai/grafana.v2/api/datasources/proxy/uid/EdgV2xcnz/api/v1"
+# 数据源直连代理（/api/datasources/proxy/…）2026-12 起一律 403，不能再用。
+FARM_URL = "https://500.farm/vastai/grafana.v2/api/ds/query"
+FARM_DATASOURCE = {"uid": "EdgV2xcnz", "type": "prometheus"}
 FARM_QUERY = 'quantile(0.5, vastai_v2_ondemand_price_median_dollars{gpu_name="%s", rented="no"})'
 FARM_DAYS = 365
 # 🔴 这里的型号名是 **500.farm 的 label 原文**，与 Vast 现货那边的参数不是一回事
@@ -177,46 +178,58 @@ FARM_SOURCE = ("500.farm 对 Vast.ai 可租挂单的逐日中位统计(按机型
 SPOT_SOURCE = "现货 = 走势曲线的最新采样点(与曲线同源同算法,两处数字严格一致);另附当前市场挂单卡数做规模读数"
 
 
+def _farm_query(expr: str, timeout: int, **mode) -> tuple[Optional[list], Optional[str], Optional[str]]:
+    """查 500.farm → (有数据的帧, 失败原因, raw_ref)。帧里 `data.values` = [[毫秒…], [数值…]]，标签在数值列的 `labels`。"""
+    now = int(time.time()) * 1000
+    body = {"from": str(now - FARM_DAYS * 86400_000), "to": str(now), "queries": [
+        {"refId": "A", "datasource": FARM_DATASOURCE, "expr": expr, "intervalMs": 86400_000, "maxDataPoints": 400, **mode}]}
+    try:
+        r = http_post(FARM_URL, json_body=body, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, ext="json")
+    except Exception as e:  # noqa: BLE001
+        return None, f"500.farm 请求失败:{type(e).__name__}: {str(e)[:120]}", None
+    raw = getattr(r, "_vra_raw_ref", None)
+    if r.status_code >= 400:
+        return None, f"500.farm HTTP {r.status_code}", raw
+    try:
+        result = r.json()["results"]["A"]
+        if result.get("error"):
+            return None, f"500.farm 查询失败:{str(result['error'])[:120]}", raw
+        # 没有这个型号的序列时，返回的是一个 values 为空的帧
+        return [f for f in result["frames"] if f["data"]["values"]], None, raw
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return None, f"500.farm 响应结构不对(上游契约可能已变):{type(e).__name__}", raw
+
+
 def _farm_history(gpu: str) -> dict:
     """单卡近一年逐日中位价。points = [[unix**秒**, 美元价], ...] 升序。
 
-    🔴 单位是**秒**。前端图表按秒收（它自己 ×1000）——给毫秒的话时间轴会被推到公元 5 万多年，
-       表现是横轴刻度变成 58612 这种数字、曲线拉成一条直线，看着像"图坏了"。
+    🔴 单位是**秒**（接口给的是毫秒，这里换算）。前端图表按秒收（它自己 ×1000）——给毫秒的话时间轴会被推到
+       公元 5 万多年，表现是横轴刻度变成 58612 这种数字、曲线拉成一条直线，看着像"图坏了"。
     ⚠️ 一张卡失败不拖垮整个端点：收敛成 error 项，由 mapper 决定降级到什么程度。
     """
-    now = int(time.time())
-    url = FARM_BASE + "/query_range?" + urllib.parse.urlencode(
-        {"query": FARM_QUERY % gpu, "start": now - FARM_DAYS * 86400, "end": now, "step": 86400})
-    try:
-        r = http_get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60, ext="json")
-    except Exception as e:  # noqa: BLE001
-        return {"gpu": gpu, "error": f"500.farm 请求失败:{type(e).__name__}: {str(e)[:120]}"}
-    raw = getattr(r, "_vra_raw_ref", None)
-    if r.status_code >= 400:
-        return {"gpu": gpu, "error": f"500.farm HTTP {r.status_code}", "raw_ref": raw}
-    try:
-        body = r.json()
-    except Exception as e:  # noqa: BLE001
-        return {"gpu": gpu, "error": f"500.farm 响应不是 JSON:{type(e).__name__}", "raw_ref": raw}
-    result = ((body or {}).get("data") or {}).get("result") or []
-    if not result:
+    frames, error, raw = _farm_query(FARM_QUERY % gpu, 60, range=True, instant=False)
+    if frames is None:
+        return {"gpu": gpu, "error": error, "raw_ref": raw}
+    if not frames:
         # 统计站没有这个型号的序列 = 市场状态 / 型号名变更，不是故障
         return {"gpu": gpu, "unavailable": True, "raw_ref": raw,
                 "note": "统计站暂无该型号的历史序列(市场状态或型号名变更)"}
+    values = frames[0]["data"]["values"]
+    if len(values) != 2 or len(values[0]) != len(values[1]):
+        return {"gpu": gpu, "error": "500.farm 时间列和价格列对不上(上游契约可能已变)", "raw_ref": raw}
     points, bad = [], 0
-    for pair in result[0].get("values") or []:
+    for ms, val in zip(*values):
         try:
-            ts, val = pair[0], pair[1]
-            price = float(val)
-        except (IndexError, TypeError, ValueError):
+            ts, price = int(ms) // 1000, float(val)
+        except (TypeError, ValueError):
             bad += 1
             continue
-        # Prometheus 在切片空窗时会给 "NaN" / "Inf"。非有限值一旦进 JSON，
+        # 切片空窗时会给空值或 "NaN" / "Inf"。非有限值一旦进 JSON，
         # 下游序列化会整个失败 —— 那是"整条端点挂掉"，比少几个点糟得多。
         if not math.isfinite(price):
             bad += 1
             continue
-        points.append([int(ts), round(price, 2)])
+        points.append([ts, round(price, 2)])
     if not points:
         return {"gpu": gpu, "error": f"返回了序列但无一个点可解析(上游契约可能已变;丢弃 {bad} 个)", "raw_ref": raw}
     return {"gpu": gpu, "n_points": len(points), "points": points, "latest": points[-1][1],
@@ -229,20 +242,12 @@ def _farm_count(gpu: str) -> Optional[dict]:
     ⚠️ 这是**装饰性规模读数**，不是信号本体：拿不到就返回 None，界面上那一行自然缺席，
        不进 errors（为一个配角把整个温度计标成 partial，会淹掉真正的失败）。
     """
-    url = FARM_BASE + "/query?" + urllib.parse.urlencode(
-        {"query": 'sum by (rented) (vastai_v2_gpu_count{gpu_name="%s"})' % gpu})
-    try:
-        r = http_get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30, ext="json")
-        if r.status_code >= 400:
-            return None
-        result = ((r.json() or {}).get("data") or {}).get("result") or []
-    except Exception:  # noqa: BLE001
-        return None
+    frames, _, _ = _farm_query('sum by (rented) (vastai_v2_gpu_count{gpu_name="%s"})' % gpu, 30, range=False, instant=True)
     by_rented = {}
-    for item in result:
+    for f in frames or []:
         try:
-            by_rented[(item.get("metric") or {}).get("rented")] = int(float(item["value"][1]))
-        except (KeyError, TypeError, ValueError):
+            by_rented[f["schema"]["fields"][1]["labels"]["rented"]] = int(float(f["data"]["values"][1][-1]))
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             continue
     if "no" not in by_rented and "any" not in by_rented:
         return None

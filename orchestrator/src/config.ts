@@ -182,6 +182,7 @@ export const reportSections = (): readonly string[] => currentPlugin().reportSec
 export const gatePatterns = (): string[] => [...currentPlugin().gate.patterns];
 export const gateRegexps = (): { name: string; re: RegExp }[] => currentPlugin().gate.regexps.map((r) => ({ name: r.name, re: r.re }));
 export const gateExemptLines = (): string[] => [...currentPlugin().gate.exemptLines];
+export const gateBoundary = (): RegExp | null => currentPlugin().gate.boundary ?? null;
 /** 硬测试注入报告、必须被 gate 拦住的一行 */
 export const gateProbeLine = (): string => currentPlugin().gate.probeLine;
 /**

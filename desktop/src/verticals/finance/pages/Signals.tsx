@@ -161,6 +161,7 @@ function GpuRentPanel() {
   const month = months[Math.min(activeMonth, Math.max(months.length - 1, 0))];
   const histGpus = data?.history?.gpus || [];
   const histStale = histGpus.filter((g) => g.stale);
+  const histWhy = histGpus.map((g) => g.err || g.note).find(Boolean);
 
   // 主图：近一年三条日线。刻意不把 Kalshi 远期画进来——它按 Ornn 指数「整月平均」
   // 结算，与 Vast 日中位是两个市场两种口径，拼在一条线上会误导（实测就被看出"冲突"）。
@@ -281,7 +282,7 @@ function GpuRentPanel() {
       )}
       {data?.errors && data.errors.length > 0 && (
         <div className="mb-3 rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
-          <p className="mb-1 font-medium">本轮有数据源抓取失败（对应区块显示上一次的数据）：</p>
+          <p className="mb-1 font-medium">本轮有数据源抓取失败，对应区块缺数：</p>
           {data.errors.map((e, i) => <p key={i}>· {e}</p>)}
         </div>
       )}
@@ -304,7 +305,7 @@ function GpuRentPanel() {
             <EChart option={trendOption} height={320} />
           ) : (
             <p className="py-6 text-center text-sm text-muted-foreground/60">
-              历史序列暂不可用{histGpus.find((g) => g.err) ? `：${histGpus.find((g) => g.err)!.err}` : ""}
+              历史序列暂不可用{histWhy ? `：${histWhy}` : ""}
             </p>
           )}
 

@@ -431,11 +431,11 @@
       },
       "enabled": true,
       "id": "em_holder_num",
-      "title": "股东户数变化(季度)",
+      "title": "股东户数变化(按披露截止日)",
       "layer": "4 资金筹码",
       "function": "holder_num_change",
       "mapper": "em_holder_num",
-      "endpoint_label": "datacenter/RPT_HOLDERNUMLATEST"
+      "endpoint_label": "datacenter/RPT_HOLDERNUM_DET"
     },
     {
       "market": [
@@ -3055,12 +3055,12 @@
         "CN"
       ],
       "source": "500farm+kalshi",
-      "compliance": "public-api-free(500.farm Prometheus 代理 + api.elections.kalshi.com trade-api v2,无 key)",
+      "compliance": "public-api-free(500.farm Grafana 查询口 + api.elections.kalshi.com trade-api v2,无 key)",
       "module": "industry",
       "function": "gpu_rent_thermometer",
       "mapper": "gpu_rent_thermometer_map",
       "mapper_module": "mappers_industry",
-      "endpoint_label": "500.farm/vastai grafana proxy query_range + kalshi markets KXB200MS",
+      "endpoint_label": "500.farm/vastai grafana api/ds/query + kalshi markets KXB200MS",
       "symbol_kind": "none",
       "symbol_param": "code",
       "stages": {

@@ -15,7 +15,7 @@ import { displayedHeadlineTranslation, hasChinese, headlineNeedsTranslation, loa
 import { storageObject } from "@/lib/storage";
 import { allFailedMessage, gatherWatchFeed } from "@/lib/watchFeed";
 import { loadWatch } from "@/lib/watchlist";
-import { hasLlm, chatStream, translateHeadlineBatch } from "@/lib/llm";
+import { hasLlm, runPageTask, translateHeadlineBatch } from "@/lib/llm";
 import { cn } from "@/lib/utils";
 
 // 顺序即侧栏子栏目顺序（Layout 的 INTEL_LINKS 与此一致）
@@ -132,13 +132,13 @@ function InvestmentNewsPanel() {
     if (!hasLlm()) { setDigests((d) => ({ ...d, [ind.key]: { needKey: true } })); return; }
     setDigests((d) => ({ ...d, [ind.key]: { loading: true } }));
     const ctx = ind.items.slice(0, 25).map((it) => `[${it.time}] ${it.source}｜${displayedHeadlineTranslation(it, translationCache.current) || it.title}`).join("\n");
-    // 资讯放在页面数据那一段：放进问题里，英文标题没翻译时 25 条就超过手打问题的 4000 字上限
+    // 走 runPageTask：资讯和任务说明都不进「问题」，既不超过手打问题的 4000 字上限，也不会撞上资料库里的文件名
     const prompt =
       `根据页面数据里「${ind.name}」赛道的近期资讯，提炼「今日要点」3-5 条：每条一句话（≤40 字），` +
       `只客观陈述重要事件 / 趋势，不推荐标的、不预测涨跌、不构成建议。直接用「- 」列点，不要多余前后缀。`;
     try {
       let acc = "";
-      await chatStream([{ role: "user", content: prompt }], `${ind.name}赛道资讯：\n${ctx}`, {
+      await runPageTask(prompt, `${ind.name}赛道资讯：\n${ctx}`, {
         onDelta: (t) => { acc += t; setDigests((d) => ({ ...d, [ind.key]: { text: acc } })); },
       });
     } catch (e) {

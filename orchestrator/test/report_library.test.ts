@@ -27,6 +27,25 @@ function tinyPdf(text: string): Buffer {
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
   ];
+  return pdfOf(objects);
+}
+
+/** 中文字体没嵌入、用预定义映射 GBK-EUC-H 的 PDF:提取时没有映射表,中文会整段丢失 */
+function gbkPdf(): Buffer {
+  const stream = "BT /F1 14 Tf 20 100 Td <B9F3D6DDC3A9CCA820D3AAD2B5CAD5C8EB> Tj ET BT /F2 14 Tf 20 60 Td (Total 12,800) Tj ET";
+  return pdfOf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 8 0 R >> >> >>",
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /GBK-EUC-H /DescendantFonts [6 0 R] >>",
+    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SimSun /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 7 0 R /DW 1000 >>",
+    "<< /Type /FontDescriptor /FontName /SimSun /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 859 /Descent -141 /CapHeight 700 /StemV 80 >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ]);
+}
+
+function pdfOf(objects: string[]): Buffer {
   let body = "%PDF-1.4\n";
   const offsets = [0];
   objects.forEach((obj, i) => { offsets.push(Buffer.byteLength(body)); body += `${i + 1} 0 obj\n${obj}\nendobj\n`; });
@@ -759,4 +778,49 @@ test("🔴 本轮没有提供资料时,回答里出现任何资料引用都不�
   assert.ok(reportCitationErrors(`[资料:${fake} p.2] 与 [资料:${fake} p.3]`, []).length === 1, "同一份只报一次");
   assert.deepEqual(reportCitationErrors("普通回答,没有引用", []), []);
   assert.deepEqual(reportCitationErrors("提到“资料”两个字但不是引用格式", []), []);
+});
+
+test("标题里到处都是的词是主题不是主体,不再把上百份资料带进来;同一家公司的多份资料照旧（vibe-astock #40）", async () => {
+  const rules = FINANCE_PLUGIN.reportRecall ?? {};
+  const root = tmp();
+  const add = (name: string, body: string) => addReport(root, { name, content: b64(Buffer.from(body, "utf8")) });
+  for (let i = 0; i < 20; i += 1) await add(`某券商${i}-AI算力-周观察.md`, `第 ${i} 篇`);
+  const maotai: string[] = [];
+  for (let i = 0; i < 21; i += 1) maotai.push((await add(`贵州茅台-${i}.md`, `贵州茅台(600519.SH)第 ${i} 篇`)).id);
+  const recalled = (q: string) => reportRecallPlan(root, q, rules)?.reportIds?.length ?? 0;
+  assert.equal(recalled("AI 今天怎么样"), 20, "没超过一次检索的上限:照旧");
+  await add("某券商20-AI算力-周观察.md", "第 20 篇");
+  assert.equal(reportRecallPlan(root, "AI 算力今天怎么样", rules), null, "超过上限又不集中在一个代码上:是主题");
+  assert.deepEqual([...reportRecallPlan(root, "贵州茅台怎么看", rules)!.reportIds!].sort(), [...maotai].sort(), "份数多但都是同一个代码:是主体");
+  assert.deepEqual(reportRecallPlan(root, "AI 对贵州茅台有什么影响", rules)?.keys, ["贵州茅台"], "主题词不算,主体词照算");
+  // 明说要资料库里的东西时,主题词就是圈的范围:只取这 21 份,不带上贵州茅台那些
+  for (const q of ["从我的资料里找 AI 的观点", "总结 AI 的所有研报"]) {
+    const plan = reportRecallPlan(root, q, rules);
+    assert.equal(plan?.reason, "title", q);
+    assert.equal(plan?.reportIds?.length, 21, q);
+    assert.ok(!plan!.reportIds!.some((id) => maotai.includes(id)), q);
+  }
+  // 点了具体公司就只认公司,同一句里提到的主题不把范围扩大
+  for (const q of ["只看贵州茅台的研报,分析 AI 对它的影响", "资料库里 600519 的研报怎么说 AI"]) {
+    assert.deepEqual([...reportRecallPlan(root, q, rules)!.reportIds!].sort(), [...maotai].sort(), q);
+  }
+});
+
+test("产品自己写的页面任务不触发资料召回,哪怕赛道名、「要点」「指数」就是资料文件名（vibe-astock #38）", async () => {
+  const rules = FINANCE_PLUGIN.reportRecall ?? {};
+  const root = tmp();
+  for (const name of ["半导体-要点.md", "指数-暴涨.md", "推理-结论.md", "投资依据.md"]) await addReport(root, { name, content: b64(Buffer.from(`${name} 的正文`, "utf8")) });
+  const { pageTaskMessage } = await import("../../desktop/src/verticals/finance/lib/llm.ts");
+  for (const task of ["提炼「半导体」赛道的今日要点", "复盘指数和情绪,有没有暴涨", "回头审我写的推理和结论"]) {
+    assert.ok(reportRecallPlan(root, task, rules), `对照:「${task}」放在问题里会召回`);
+    assert.equal(reportRecallPlan(root, pageTaskMessage(task, "页面数据"), rules), null, task);
+  }
+});
+
+test("PDF 里没嵌入的中文字体也要提取出来（Vibe-Research #74）", async () => {
+  const root = tmp();
+  await addReport(root, { name: "没嵌字体.pdf", content: b64(gbkPdf(), "application/pdf") });
+  const hit = searchReports(root, "贵州茅台 营业收入");
+  assert.match(hit[0]?.snippet ?? "", /贵州茅台/);
+  assert.match(hit[0]?.snippet ?? "", /12,800/);
 });

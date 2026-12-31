@@ -256,16 +256,16 @@ def em_dragon_tiger(result: dict, ctx: dict) -> dict:
         if to_float(inst.get("net_amt")) is None:
             missing.append({"field": "dragon_tiger_institution_net", "period": recs[0]["date"], "reason": "机构席位里有金额缺失,机构净额不算"})
         else:
-            evs.append(ev(ctx, "dragon_tiger_institution_net", inst["net_amt"], "万元", recs[0]["date"], note=f"机构买 {inst.get('buy_amt')} 卖 {inst.get('sell_amt')}(万元)"))
-    return out(evs, extra={"seats": (result or {}).get("seats"), "window": w}, missing=missing)
+            evs.append(ev(ctx, "dragon_tiger_institution_net", inst["net_amt"], "万元", recs[0]["date"], note=f"机构买 {inst.get('buy_amt')} 卖 {inst.get('sell_amt')}(万元);上榜原因={((result or {}).get('seats_reason') or '')[:80]}"))
+    return out(evs, extra={"seats": (result or {}).get("seats"), "seats_reason": (result or {}).get("seats_reason"), "window": w}, missing=missing)
 
 
 def em_lockup(result: dict, ctx: dict) -> dict:
     hist = (result or {}).get("history") or []
     up = (result or {}).get("upcoming") or []
     w = (result or {}).get("window") or ["", ""]
-    # 只出实际可流通股数和占总股本比例(审计第三轮 B2:以前把占流通股比例标成占总股本,还出了口径不清的 lockup_shares)
-    specs = [("able_shares", "lockup_able_shares", "万股"), ("ratio", "lockup_ratio_of_total", "小数")]
+    # 出解除限售总量、其中实际可流通的股数、后者占总股本比例(审计第三轮 B2:以前把占流通股比例标成占总股本,还出了口径不清的 lockup_shares)
+    specs = [("released_shares", "lockup_released_shares", "万股"), ("able_shares", "lockup_able_shares", "万股"), ("ratio", "lockup_ratio_of_total", "小数")]
     up = [{**r, "_i": i} for i, r in enumerate(up)]
     hist = [{**r, "_i": i} for i, r in enumerate(hist)]
     missing = [{"field": f, "period": r["date"], "reason": f"{tag} {r['date']} {r.get('type', '')}:源没给{label}"}
@@ -363,21 +363,22 @@ def em_block_trade(result: list, ctx: dict) -> dict:
 def em_holder_num(result: list, ctx: dict) -> dict:
     if not result:
         return empty("股东户数为空")
-    evs = rows_fields(ctx, result, [("holder_num", "shareholder_count", "户"), ("change_ratio", "shareholder_count_change_pct", "%"), ("avg_shares", "shareholder_avg_free_shares", "股")],
+    evs = rows_fields(ctx, result, [("holder_num", "shareholder_count", "户"), ("change_ratio", "shareholder_count_change_pct", "%"), ("avg_shares", "shareholder_avg_shares", "股")],
                       period_of=lambda r: r["date"], key_of=lambda r: r["date"])
-    # 只有户数本身空着才算缺:户均持股源里经常就是空的(10-11 实测三只都空),环比在首期也可能本来没有
+    # 只有户数本身空着才算缺:户均持股和环比在首期可能本来就没有
     return out(evs, missing=none_fields(result, [("holder_num", "shareholder_count", "股东户数没取到")], period_of=lambda r: r["date"]))
 
 
 def em_dividend(result: list, ctx: dict) -> dict:
     if not result:
         return out([ev(ctx, "dividend_record_count", 0, "次", today_str(), currency="n/a")], status="ok")
-    rows = [{**r, "_i": i} for i, r in enumerate(result) if r.get("date")]
+    rows = [{**r, "_i": i} for i, r in enumerate(result)]   # 预案还没有除权日,照样是证据:期间写 n/a、备注说明
     # 🔴 PRETAX_BONUS_RMB 是**每 10 股**派现（茅台 2025 年报 280.2423 = 每股 28.02 元，与 IMPL_PLAN_PROFILE「10派X元」一致）。
     #    之前写成 dividend_pretax_per_share / 元/股，进研究上下文就是放大 10 倍的每股分红。
     evs = rows_fields(ctx, rows, [("bonus_rmb", "dividend_pretax_per_10_shares", "元/10股", "CNY"), ("transfer_ratio", "transfer_per_10_shares", "股"), ("bonus_ratio", "bonus_per_10_shares", "股")],
-                      period_of=lambda r: r["date"], key_of=lambda r: f"{r['date']}|{r['_i']}|{r.get('report_date','')}", note_of=lambda r: f"进度={r.get('plan','')};报告期={r.get('report_date','')};源字段 PRETAX_BONUS_RMB 口径")
-    evs.append(ev(ctx, "dividend_record_count", len(result), "次", f"{result[-1].get('date','')}..{result[0].get('date','')}", currency="n/a"))
+                      period_of=lambda r: r.get("date") or "n/a", key_of=lambda r: f"{r.get('date') or 'n/a'}|{r['_i']}|{r.get('report_date','')}", note_of=lambda r: f"进度={r.get('plan','')};{'' if r.get('date') else '除权日未定;'}报告期={r.get('report_date','')};源字段 PRETAX_BONUS_RMB 口径")
+    dated = [r["date"] for r in result if r.get("date")]
+    evs.append(ev(ctx, "dividend_record_count", len(result), "次", f"{min(dated)}..{max(dated)}" if dated else "n/a", currency="n/a"))
     return out(evs)
 
 

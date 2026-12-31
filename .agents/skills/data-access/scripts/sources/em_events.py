@@ -75,7 +75,7 @@ def dragon_tiger_history(code, limit=2000):
 def lockup_history(code, limit=500):
     """个股历次限售解禁（含已经排期、还没到的），一批一行，按解禁日倒序。
 
-    able_shares_10k 是实际可上市流通的股数（万股）；total_ratio_pct 是它占总股本的比例（%，源给小数，这里 ×100）。
+    able_shares_10k 是实际可上市流通的股数（万股，CURRENT_FREE_SHARES；ABLE_FREE_SHARES 是解除限售的总量，含暂时还不能卖的）；total_ratio_pct 是它占总股本的比例（%，源给小数，这里 ×100）。
     源里另有「占流通股比例」和「解禁数量」两列，但历史批次和未来批次的分母对不上（2026-10-09 核对中芯国际四批），不取。
     """
     limit = P._v39_limit(limit)
@@ -87,7 +87,7 @@ def lockup_history(code, limit=500):
         ratio = P._v39_num(r.get("TOTAL_RATIO"))
         holders = P._v39_num(r.get("BATCH_HOLDER_NUM"))
         out.append({"code": r["SECURITY_CODE"], "name": r.get("SECURITY_NAME_ABBR"), "date": P._em_day(r.get("FREE_DATE")),
-                    "type": r.get("FREE_SHARES_TYPE"), "able_shares_10k": P._v39_num(r.get("ABLE_FREE_SHARES")),
+                    "type": r.get("FREE_SHARES_TYPE"), "able_shares_10k": P._v39_num(r.get("CURRENT_FREE_SHARES")),
                     "total_ratio_pct": None if ratio is None else round(ratio * 100, 4),
                     "holders": None if holders is None else int(holders)})
     return P._v39_frame(out, "eastmoney", P.DATACENTER_URL + "?reportName=RPT_LIFT_STAGE", LOCKUP_COLUMNS)

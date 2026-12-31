@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -163,8 +165,9 @@ def stock_fund_flow_120d(code: str) -> list[dict]:
 
 # ---------- 3.5 龙虎榜 / 3.6 解禁 ----------
 def dragon_tiger_board(code: str, trade_date: Optional[str] = None, look_back: int = 30) -> dict:
-    """个股龙虎榜:{records:[{date, reason, net_buy(万元), turnover(%)}], seats:{buy:[..], sell:[..]}(万元), institution:{buy_amt, sell_amt, net_amt}(万元)}
+    """个股龙虎榜:{records:[{date, reason, net_buy(万元), turnover(%)}], seats:{buy:[..], sell:[..]}(万元), institution:{buy_amt, sell_amt, net_amt}(万元), seats_reason}
 
+    seats / institution 是最近一次上榜的;同一天有几个上榜原因时只取其中一套(优先单日口径),是哪一套写在 seats_reason。
     源没给的金额 / 换手率留 None,不写 0(审计第三轮 B3);机构席位里有一笔金额缺失,机构合计整体留 None。
     """
     digits, _ = norm_ticker(code, stock_only=True)
@@ -178,43 +181,50 @@ def dragon_tiger_board(code: str, trade_date: Optional[str] = None, look_back: i
     buy_data: list = []
     sell_data: list = []
     seats: dict = {"buy": [], "sell": []}
+    seats_reason = ""
     if records:
         latest = records[0]["date"]
-        buy_data = eastmoney_datacenter("RPT_BILLBOARD_DAILYDETAILSBUY", filter_str=f"(TRADE_DATE='{latest}')(SECURITY_CODE=\"{digits}\")", page_size=10, sort_columns="BUY", sort_types="-1")
-        sell_data = eastmoney_datacenter("RPT_BILLBOARD_DAILYDETAILSSELL", filter_str=f"(TRADE_DATE='{latest}')(SECURITY_CODE=\"{digits}\")", page_size=10, sort_columns="SELL", sort_types="-1")
+        # 同一天可能因几个原因上榜,各有一套席位(TRADE_ID 不同),统计区间也不同(单日 / 连续三日),混在一起会重复计算。
+        # 多日口径的原因都写着「连续」或「累计」。每个原因买、卖各 5 席,实测同一天最多 3 个原因。
+        boards = [r for r in data if str(r.get("TRADE_DATE", ""))[:10] == latest]
+        board = next((r for r in boards if not re.search("连续|累计", r.get("EXPLANATION") or "")), boards[0])
+        seats_reason = board.get("EXPLANATION") or ""
+        buy_data = eastmoney_datacenter("RPT_BILLBOARD_DAILYDETAILSBUY", filter_str=f"(TRADE_DATE='{latest}')(SECURITY_CODE=\"{digits}\")", page_size=50, sort_columns="BUY", sort_types="-1")
+        sell_data = eastmoney_datacenter("RPT_BILLBOARD_DAILYDETAILSSELL", filter_str=f"(TRADE_DATE='{latest}')(SECURITY_CODE=\"{digits}\")", page_size=50, sort_columns="SELL", sort_types="-1")
+        buy_data, sell_data = ([r for r in rows_ if str(r.get("TRADE_ID")) == str(board.get("TRADE_ID"))] for rows_ in (buy_data, sell_data))
         for rows_, side in ((buy_data, "buy"), (sell_data, "sell")):
             for r in rows_[:5]:
                 seats[side].append({"name": r.get("OPERATEDEPT_NAME", ""), "buy_amt": _wan(r.get("BUY")), "sell_amt": _wan(r.get("SELL")), "net": _wan(r.get("NET"))})
-    sums = {"buy": 0.0, "sell": 0.0}
-    inst_missing = False
-    for rows_, side in ((buy_data, "buy"), (sell_data, "sell")):
-        for r in rows_:
-            if str(r.get("OPERATEDEPT_CODE", "")) == "0":
-                v = _num_or_none(r.get("BUY") if side == "buy" else r.get("SELL"))
-                if v is None:
-                    inst_missing = True
-                else:
-                    sums[side] += v
-    if inst_missing:
+    # OPERATEDEPT_CODE="0" 是机构专用席位。买入榜、卖出榜每一行都同时带买入额和卖出额,两个都要算;
+    # 同一席位两张榜都上时只算一次。机构席位不显示名称,只能按买卖额辨认,同一张榜里金额相同的算不同席位。
+    on_buy, on_sell = (Counter((_num_or_none(r.get("BUY")), _num_or_none(r.get("SELL"))) for r in rows_ if str(r.get("OPERATEDEPT_CODE", "")) == "0")
+                       for rows_ in (buy_data, sell_data))
+    amounts = list((on_buy | on_sell).elements())
+    if any(v is None for pair in amounts for v in pair):
         inst: dict = {"buy_amt": None, "sell_amt": None, "net_amt": None}
     else:
-        inst = {"buy_amt": round(sums["buy"] / 10000, 1), "sell_amt": round(sums["sell"] / 10000, 1)}
-        inst["net_amt"] = round(inst["buy_amt"] - inst["sell_amt"], 1)
-    return {"records": records, "seats": seats, "institution": inst, "window": [start, trade_date]}
+        buy, sell = sum(p[0] or 0 for p in amounts), sum(p[1] or 0 for p in amounts)
+        inst = {"buy_amt": round(buy / 10000, 1), "sell_amt": round(sell / 10000, 1), "net_amt": round((buy - sell) / 10000, 1)}
+    return {"records": records, "seats": seats, "institution": inst, "seats_reason": seats_reason, "window": [start, trade_date]}
 
 
 def lockup_expiry(code: str, trade_date: Optional[str] = None, forward_days: int = 90) -> dict:
-    """限售解禁:{history:[{date, type, able_shares(万股), ratio(小数)}], upcoming:[...]}
+    """限售解禁:{history:[{date, type, released_shares(万股), able_shares(万股), ratio(小数)}], upcoming:[...]};history 只含 trade_date 之前的,upcoming 从当天起算
 
-    able_shares 是实际可上市流通的股数,ratio 是它**占总股本**的比例(TOTAL_RATIO)。源没给就留 None,不写 0。
+    released_shares 是解除限售的总股数(ABLE_FREE_SHARES),able_shares 是其中实际可上市流通的(CURRENT_FREE_SHARES,可能为 0),
+    ratio 是后者**占总股本**的比例(TOTAL_RATIO)。源没给就留 None,不写 0。
+    🔴 两列名字容易看反:辰奕智能 2026-12-28 一批,公告写解除限售 7533.513 万股、实际可流通 4296.92 万股,对应 ABLE 和 CURRENT。
     🔴 以前 ratio 取的是 FREE_RATIO(占流通股比例),却按「占总股本」输出,中芯国际一批 6.39% 写成了 27.35%(审计第三轮 B2)。
        FREE_SHARES / FREE_RATIO 两列历史批次和未来批次的分母对不上(见 em_events.lockup_history),都不取。
     """
     digits, _ = norm_ticker(code, stock_only=True)
     trade_date = trade_date or _today()
     conv = lambda r: {"date": str(r.get("FREE_DATE", ""))[:10], "type": r.get("FREE_SHARES_TYPE", ""),  # noqa: E731
-                      "able_shares": _num_or_none(r.get("ABLE_FREE_SHARES")), "ratio": _num_or_none(r.get("TOTAL_RATIO"))}
-    history = [conv(r) for r in eastmoney_datacenter("RPT_LIFT_STAGE", filter_str=f"(SECURITY_CODE=\"{digits}\")", page_size=15, sort_columns="FREE_DATE", sort_types="-1")]
+                      "able_shares": _num_or_none(r.get("CURRENT_FREE_SHARES")),
+                      "released_shares": _num_or_none(r.get("ABLE_FREE_SHARES")), "ratio": _num_or_none(r.get("TOTAL_RATIO"))}
+    # 在取最近 15 条之前就限定日期:不限的话,还没到的批次会当成历史,并把真正的历史挤掉
+    before = (datetime.strptime(trade_date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+    history = [conv(r) for r in eastmoney_datacenter("RPT_LIFT_STAGE", filter_str=f"(SECURITY_CODE=\"{digits}\")(FREE_DATE<='{before}')", page_size=15, sort_columns="FREE_DATE", sort_types="-1")]
     ref_h = last_raw_ref()
     history = [{**r, "_raw": ref_h} for r in history]
     end = (datetime.strptime(trade_date, "%Y-%m-%d") + timedelta(days=forward_days)).strftime("%Y-%m-%d")
@@ -364,18 +374,19 @@ def block_trade(code: str, page_size: int = 20) -> list[dict]:
 
 
 def holder_num_change(code: str, page_size: int = 10) -> list[dict]:
-    """股东户数(季度):holder_num(户) / change_num(户) / change_ratio(环比 %) / avg_shares(户均持股,股)"""
+    """股东户数(按披露截止日,可能不是季末):holder_num(户) / change_num(户) / change_ratio(环比 %) / avg_shares(户均持股 = 总 A 股本 / 户数,股)"""
     digits, _ = norm_ticker(code, stock_only=True)
-    data = eastmoney_datacenter("RPT_HOLDERNUMLATEST", filter_str=f'(SECURITY_CODE="{digits}")', page_size=page_size, sort_columns="END_DATE", sort_types="-1")
+    # RPT_HOLDERNUMLATEST 只有最近一期,也没有户均持股;逐期的在 RPT_HOLDERNUM_DET
+    data = eastmoney_datacenter("RPT_HOLDERNUM_DET", filter_str=f'(SECURITY_CODE="{digits}")', page_size=page_size, sort_columns="END_DATE", sort_types="-1")
     return [{"date": str(r.get("END_DATE", ""))[:10], "holder_num": r.get("HOLDER_NUM"), "change_num": r.get("HOLDER_NUM_CHANGE"),
-             "change_ratio": r.get("HOLDER_NUM_RATIO"), "avg_shares": r.get("AVG_FREE_SHARES")} for r in data]
+             "change_ratio": r.get("HOLDER_NUM_RATIO"), "avg_shares": r.get("AVG_HOLD_NUM")} for r in data]
 
 
 def dividend_history(code: str, page_size: int = 20) -> list[dict]:
-    """分红送转:bonus_rmb 每 10 股派息税前(元,源 PRETAX_BONUS_RMB 口径,茅台 2025 年报 = 280.2423)/ transfer_ratio 每 10 股转增 / bonus_ratio 每 10 股送股 / plan 进度;date = 除权除息日"""
+    """分红送转:bonus_rmb 每 10 股派息税前(元,源 PRETAX_BONUS_RMB 口径,茅台 2025 年报 = 280.2423)/ transfer_ratio 每 10 股转增 / bonus_ratio 每 10 股送股 / plan 进度;date = 除权除息日,预案还没定日子时为 None"""
     digits, _ = norm_ticker(code, stock_only=True)
     data = eastmoney_datacenter("RPT_SHAREBONUS_DET", filter_str=f'(SECURITY_CODE="{digits}")', page_size=page_size, sort_columns="EX_DIVIDEND_DATE", sort_types="-1")
-    return [{"date": str(r.get("EX_DIVIDEND_DATE", ""))[:10], "bonus_rmb": r.get("PRETAX_BONUS_RMB"), "transfer_ratio": r.get("TRANSFER_RATIO"),
+    return [{"date": str(r.get("EX_DIVIDEND_DATE") or "")[:10] or None, "bonus_rmb": r.get("PRETAX_BONUS_RMB"), "transfer_ratio": r.get("IT_RATIO"),
              "bonus_ratio": r.get("BONUS_RATIO"), "plan": r.get("ASSIGN_PROGRESS", ""), "report_date": str(r.get("REPORT_DATE", ""))[:10]} for r in data]
 
 

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { chatStream } from "../src/verticals/finance/lib/llm.ts";
+import { runPageTask } from "../src/verticals/finance/lib/llm.ts";
 import { backend } from "../src/verticals/finance/lib/backend.ts";
 import { TIER_PROMPT_RULES, tiersSummary } from "../src/verticals/finance/lib/reviewTiers.ts";
 import { parseReview, reviewLines } from "../src/verticals/finance/lib/marketReview.ts";
@@ -76,7 +76,7 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   assert.doesNotMatch(text, /\{globalIdx\.length > 0 &&\s*\(/, "面板不再以有数据为显示前提；状态标签仍可以检查数据是否为空");
 });
 
-test("复盘按钮通过真实 chatStream 发出一次页面数据，并保留业务日、缺口与读法", async () => {
+test("复盘按钮通过真实 runPageTask 发出一次页面数据，并保留业务日、缺口与读法", async () => {
   // 执行页面本身的回调，避免在测试中重抄一份提示词而掩盖调用方回归。
   const source = ts.createSourceFile("DailyReview.tsx", fs.readFileSync(new URL(
     "../src/verticals/finance/pages/DailyReview.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -102,7 +102,7 @@ test("复盘按钮通过真实 chatStream 发出一次页面数据，并保留�
   };
   try {
     const run = vm.runInNewContext(compiled, {
-      dataSummary: summary, hasLlm: () => true, chatStream, TIER_PROMPT_RULES,
+      dataSummary: summary, hasLlm: () => true, runPageTask, TIER_PROMPT_RULES,
       dataReady: true, fetchingRef: { current: false }, reviewLoading: false,
       setReviewErr: (error: unknown) => errors.push(error), setNeedConfig: () => {},
       setReviewLoading: (value: boolean) => loading.push(value), setReview: () => {},
@@ -114,6 +114,7 @@ test("复盘按钮通过真实 chatStream 发出一次页面数据，并保留�
     assert.deepEqual(days, ["2026-10-09"], "记下这份复盘按哪个业务日写的");
     assert.equal(messages.length, 1);
     assert.equal(messages[0]!.split(summary).length - 1, 1, "页面摘要在最终消息里只能出现一次");
+    assert.doesNotMatch(messages[0]!.slice(messages[0]!.lastIndexOf("\n【问题】\n")), /指数|复盘|涨/, "任务说明不进问题段,否则会撞上资料库文件名");
     assert.match(messages[0]!, /不要就它下任何结论/);
     assert.match(messages[0]!, /引用数字时带上它的读法护栏/);
     assert.equal(messages[0]!.split(TIER_PROMPT_RULES).length - 1, 1, "分档顺序和写法要求在提示词里");
@@ -137,7 +138,7 @@ test("加载中或刷新当帧不能发起复盘；全部结束后可分析带�
     const noop = () => {};
     const run = vm.runInNewContext(compile("runReview"), {
       dataReady, fetchingRef: { current: fetching }, reviewLoading: reviewing,
-      hasLlm: () => true, dataSummary: "【缺口】资金未取得", chatStream: async () => { sent++; }, TIER_PROMPT_RULES,
+      hasLlm: () => true, dataSummary: "【缺口】资金未取得", runPageTask: async () => { sent++; }, TIER_PROMPT_RULES,
       setReviewErr: noop, setNeedConfig: noop, setReviewLoading: noop, setReview: noop, bizDay: "2026-10-09", setReviewDay: noop,
     }) as () => Promise<void>;
     await run();

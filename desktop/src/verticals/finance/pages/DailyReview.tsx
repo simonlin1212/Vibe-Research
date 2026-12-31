@@ -13,7 +13,7 @@ import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { EChart } from "@/components/ui/EChart";
 import { usePalette } from "@/components/ui/chartPalette";
 import { api, ApiError, type GlobalIndex } from "@/lib/api";
-import { hasLlm, chatStream } from "@/lib/llm";
+import { hasLlm, runPageTask } from "@/lib/llm";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
 import { ReviewTiersCard } from "@/components/ReviewTiersCard";
 import { TIER_PROMPT_RULES, tiersSummary, type ReviewTiersResult } from "@/lib/reviewTiers";
@@ -190,7 +190,7 @@ export function DailyReview() {
       "③ 只做客观陈述与多视角分析，不预测涨跌、不推荐任何标的、不构成投资建议；" +
       TIER_PROMPT_RULES;
     try {
-      await chatStream([{ role: "user", content: prompt }], `大盘数据：${dataSummary}`, {
+      await runPageTask(prompt, `大盘数据：${dataSummary}`, {
         onDelta: (t) => setReview((r) => r + t),
       });
     } catch (e) {

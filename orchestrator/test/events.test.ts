@@ -52,6 +52,10 @@ test("限售解禁:只用实际解禁数量,不把解禁后流通股本当成解
   const out = lockupEvents("300308", e, F, T, name);
   assert.deepEqual(out.map((x) => [x.date, x.title, x.detail]), [["2026-10-20", "限售股解禁", ["实际解禁 8,708 万股", "类型:定向增发机构配售股份"]]]);
   assert.doesNotMatch(JSON.stringify(out), /74,704|11\.6/);
+  // 索菲亚 002572 2026-12-29 的真实记录:整批解除限售,但眼下没有能卖的 —— 两个数都要说
+  const key = "up|2026-10-20|0|定向增发机构配售股份", note = "待解禁:定向增发机构配售股份";
+  const held = env({ field: "lockup_released_shares", value: 5067.7126, period: "2026-10-20", note, record_key: key }, { field: "lockup_able_shares", value: 0, period: "2026-10-20", note, record_key: key });
+  assert.deepEqual(lockupEvents("002572", held, F, T, name)[0]?.detail, ["实际解禁 0 万股", "解除限售共 5,067.71 万股", "类型:定向增发机构配售股份"]);
 });
 
 test("除权除息:按每 10 股写(来源字段是每 10 股派现),送转合并成一行", () => {

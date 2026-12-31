@@ -24,15 +24,18 @@ function validateYtdPeriods(ctx: StageValidationContext, ids: unknown): string[]
   if (!Array.isArray(ids)) return [];
   if (run.region !== "US" && run.region !== "HK") return [];
   const pit = run.fetch.global_financials_pit;
-  const latest = pit?.extra?.latest_cum_period;
-  if (typeof latest !== "string" || !latest) return [];
   const errors: string[] = [];
   // 只沿交付用到的计算链回查，Set 去重，也避免循环引用导致死循环。
-  for (const id of calculationLineage(listedCalculationIds(ids), run.calcById)) {
+  // 和报告阶段用同一套核对：这里放过、到报告才拒绝的话，模型那时已经不能补登记，流程就走不完了。
+  const registered = new Set(listedCalculationIds(ids));
+  for (const id of calculationLineage(registered, run.calcById)) {
     const c = run.calcById.get(id);
     if (!c || !isYtdCalculation(c.function)) continue;
-    if (c.inputs?.end_period !== latest) errors.push(`${c.function}(${id}) 截止期必须为最新累计期 ${latest}，该期缺值时写字段缺口`);
+    const problem = ytdReceiptProblem(c, pit, registered);
+    if (problem) errors.push(`${c.function}(${id}) ${problem}`);
   }
+  const latest = pit?.extra?.latest_cum_period;
+  if (typeof latest !== "string" || !latest) return errors;
   // 整个函数都没算时，通用槽位校验不逐字段检查，不能让一个字段的缺口代替另一个。
   if (ctx.stage === "financials" && pit.status === "partial" && Array.isArray(pit.missing)) {
     const missing = (pit.missing as { period?: string; field?: string }[]).filter(m => m?.period === latest);

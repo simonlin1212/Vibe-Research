@@ -209,6 +209,21 @@ def test_tencent_quotes_reads_hk_us_by_their_own_layout(monkeypatch):
     assert by[("600519", "limit_up_price")] == 1628.6
 
 
+def test_em_dividend_plan_without_ex_date_is_kept_and_says_so(monkeypatch):
+    """东财 603231 的真实形状:预案还没定除权日。原来日期成了字符串 "None",还混进了记录区间。"""
+    from sources import eastmoney, mappers
+    rows = [{"EX_DIVIDEND_DATE": "2026-06-26 00:00:00", "PRETAX_BONUS_RMB": 3, "ASSIGN_PROGRESS": "实施分配", "REPORT_DATE": "2025-12-31 00:00:00"},
+            {"EX_DIVIDEND_DATE": "2024-06-28 00:00:00", "PRETAX_BONUS_RMB": 5, "ASSIGN_PROGRESS": "实施分配", "REPORT_DATE": "2023-12-31 00:00:00"},
+            {"EX_DIVIDEND_DATE": None, "PRETAX_BONUS_RMB": 1, "ASSIGN_PROGRESS": "董事会决议通过", "REPORT_DATE": "2026-09-30 00:00:00"}]
+    monkeypatch.setattr(eastmoney, "eastmoney_datacenter", lambda *a, **k: rows)
+    got = mappers.em_dividend(eastmoney.dividend_history("603231"), _ctx(market="SH", symbol="603231"))["evidence"]
+    cash = [(e["period"], e["value"]) for e in got if e["field"] == "dividend_pretax_per_10_shares"]
+    assert cash == [("2026-06-26", 3), ("2024-06-28", 5), ("n/a", 1)]
+    assert ["除权日未定" in e["note"] for e in got if e["field"] == "dividend_pretax_per_10_shares"] == [False, False, True]
+    assert [e["period"] for e in got if e["field"] == "dividend_record_count"] == ["2024-06-28..2026-06-26"]
+    assert "None" not in str([(e["period"], e.get("record_key")) for e in got if e["field"].startswith("dividend_pretax")])
+
+
 def test_em_dividend_is_per_10_shares_not_per_share():
     """东财 PRETAX_BONUS_RMB 是每 10 股派现(茅台 280.2423 = 每股 28.02 元);之前标成「元/股」,研究里每股分红放大 10 倍。"""
     from sources import mappers

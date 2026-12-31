@@ -59,9 +59,9 @@ def test_dragon_tiger_history_keeps_reason_and_amounts_but_not_success_rate(monk
 
 def test_lockup_history_converts_total_ratio_and_skips_float_ratio(monkeypatch, tmp_path):
     rows = [{"SECURITY_CODE": "688981", "SECURITY_NAME_ABBR": "中芯国际", "FREE_DATE": "2027-06-23 00:00:00", "FREE_SHARES_TYPE": "定向增发机构配售股份",
-             "FREE_SHARES": 254777.5982, "ABLE_FREE_SHARES": 54718.2073, "FREE_RATIO": 0.2735, "TOTAL_RATIO": 0.0639056281, "BATCH_HOLDER_NUM": 5},
+             "FREE_SHARES": 254777.5982, "ABLE_FREE_SHARES": 60000, "CURRENT_FREE_SHARES": 54718.2073, "FREE_RATIO": 0.2735, "TOTAL_RATIO": 0.0639056281, "BATCH_HOLDER_NUM": 5},
             {"SECURITY_CODE": "688981", "SECURITY_NAME_ABBR": "中芯国际", "FREE_DATE": "2022-07-18 00:00:00", "FREE_SHARES_TYPE": "首发战略配售股份",
-             "FREE_SHARES": 193846.3, "ABLE_FREE_SHARES": 6742.48, "FREE_RATIO": 0.0348, "TOTAL_RATIO": None, "BATCH_HOLDER_NUM": None}]
+             "FREE_SHARES": 193846.3, "ABLE_FREE_SHARES": 6742.48, "CURRENT_FREE_SHARES": 6742.48, "FREE_RATIO": 0.0348, "TOTAL_RATIO": None, "BATCH_HOLDER_NUM": None}]
     _fake_rows(monkeypatch, rows)
     f = E.lockup_history("688981")
     a, b = f.to_dict("records")

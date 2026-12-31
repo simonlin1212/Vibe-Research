@@ -1,8 +1,9 @@
 /**
  * 合规 gate(确定性后处理):最终报告命中插件给的产出红线模式即拒绝交付(研究宪法 §0 第 3 条;方案 §9)。
- * 纯函数:输入报告文本,输出命中清单。只有整行精确等于固定免责声明的行才豁免(防"不构成建议,但建议……"这种半句翻转)。
+ * 纯函数:输入报告文本,输出命中清单。整行精确等于固定免责声明的行豁免;插件认得的边界声明只去掉那一小段,
+ * 其余照查(防"不构成建议,但建议……"这种半句翻转)。
  */
-import { gateExemptLines, gatePatterns, gateRegexps } from "./config.ts";
+import { gateBoundary, gateExemptLines, gatePatterns, gateRegexps } from "./config.ts";
 
 /**
  * 硬测试往报告里注入探针时的**那一整行**。
@@ -82,6 +83,7 @@ export function complianceGate(
   patterns: string[] = gatePatterns(),
   exemptLines: string[] = gateExemptLines(),
   regexps: { name: string; re: RegExp }[] = gateRegexps(),
+  boundary: RegExp | null = gateBoundary(),
 ): GateResult {
   const hits: GateHit[] = [];
   const exempt = new Set(exemptLines.map((l) => canonicalForGate(l.trim())));
@@ -109,10 +111,18 @@ export function complianceGate(
     line = line.trim();
     stripped.push("");
     if (!line) return;
-    const canon = canonicalForGate(line);
-    const shown = canonicalForGate(markdownVisible(line, refs));   // 页面上显示出来的那一行(见 markdownVisible)
+    let canon = canonicalForGate(line);
+    let shown = canonicalForGate(markdownVisible(line, refs));   // 页面上显示出来的那一行(见 markdownVisible)
     if (exempt.has(canon) || exempt.has(shown)) return;
     stripped[i] = line;
+    // 边界声明只在原文上认(写成链接、夹不可见字符的不认),拿掉之后剩下的字两头相接,照常检查
+    const rest = boundary ? line.replace(new RegExp(boundary, "g"), "") : line;
+    if (rest !== line) {
+      line = rest;
+      stripped[i] = line;
+      canon = canonicalForGate(line);
+      shown = canonicalForGate(markdownVisible(line, refs));
+    }
     for (const p of patterns) {
       if (canon.includes(p) || shown.includes(p)) hits.push({ line: i + 1, pattern: p, text: line.slice(0, 160) });
     }
